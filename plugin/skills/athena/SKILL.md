@@ -165,7 +165,7 @@ The watch wakes you only for the lines below that need you, in one message from 
 | `stack <repo>#<n>: ... -> MERGED ...` | Check the next PR in the chain retargeted cleanly; tell the human what is next to merge. |
 | `stack <repo>#<n>: ... -> ... CONFLICTING` | Find the PR's worker (or tell the human): rebase it on its new base, push with `--force-with-lease`. |
 | `watch error: ...` | The watch itself failed (gh, Rex, or it exited and doctor restarts it). Look once; tell the human if it repeats. |
-| `dash-queue <n>` | The human answered on the dashboard, or a default applied on its own (the watch's doorbell, not the human talking). `athena ask queue`, act on every entry in seq order (a `pr:` entry is about that PR: `review-post`, `auto-merge` with its `head`, `recheck`, `go` with its `head`, or `discuss`, and from before Review + post, `request-review` or `post-open-prs`; `auto` and `undo-default` as in section 6), then `athena item done <item>` for each (section 6). |
+| `dash-queue <n>` | The human answered on the dashboard, or a default applied on its own (the watch's doorbell, not the human talking). `athena ask queue`, act on every entry in seq order (a `pr:` entry is about that PR: `review-post` (or `request-review` where no `open_prs_channel` is set), `auto-merge` with its `head`, `recheck`, `go` with its `head`, or `discuss`, and from before Review + post, `post-open-prs`; `auto` and `undo-default` as in section 6), then `athena item done <item>` for each (section 6). |
 
 ## 4. Verify and review a DONE report
 

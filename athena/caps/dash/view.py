@@ -771,11 +771,12 @@ def place_awaiting(v: View, s: Snapshot, queued, now: float):
         return repo_of(k), -pr_number_of(p[0]), [(rank.get(x, len(rank)), pr_number_of(x)) for x in p[1:]]
     v.awaiting = sorted(rows, key=order)
     v.awaiting_prs = {it.actions.item: it for it in v.awaiting}
+    live = {"w-" + w.name for w in s.workers if w.state == "live"}
     for it in list(v.needs_you):
         k = pr_key(it.raw_pr.url) if it.moved and it.raw_pr is not None else ""
         if k and k in parent and parent[k] == registered.get(k):
             it.icon, it.badge = "pr", False
-            it.actions = Actions(item=it.id, discuss=True, reply=True) if it.id.startswith("w-") else None  # as In flight's own rows
+            it.actions = Actions(item=it.id, discuss=True, reply=True) if it.id in live else None  # as In flight's live worker rows
             v.needs_you.remove(it)
             v.in_progress.append(it)
     for it in v.needs_you + v.in_progress:

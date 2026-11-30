@@ -863,6 +863,12 @@ class DashAwaiting(DashCase):
             row = find(build(w, FIXTURE_NOW, "acme").in_progress, "abc-7")
             if row.id:
                 self.assertTrue(row.waits_on == "#11861" and row.actions.discuss and row.actions.reply and row.actions.item == "w-abc-7", row)
+            # A retired worker's row offers nothing In flight, as before.
+            r = snapshot_of(awaiting_pr(11861, "main", AWAITING_ALEX, "awaiting", False), awaiting_pr(11860, "main", label, kind, True))
+            r.stacks, r.watch.prs["acme/web#11860"].owner = s.stacks, "abc-8"
+            r.workers = [Worker(name="abc-8", state="retired", updated=FIXTURE_NOW - 600)]
+            row = find(build(r, FIXTURE_NOW, "acme").in_progress, "abc-8")
+            self.assertTrue(row.id == "w-abc-8" and row.waits_on == "#11861" and row.actions is None, f"{kind}: retired {row}")
             # A prerequisite not followed yet counts as open: never guess it merged.
             del s.watch.prs["acme/web#11861"]
             self.assertEqual(build(s, FIXTURE_NOW, "acme").needs_you, [], f"{kind}: an unknown prerequisite")
