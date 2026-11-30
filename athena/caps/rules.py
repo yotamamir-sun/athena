@@ -15,6 +15,7 @@ SUMMARY = "the standing orders a machine can check, held in a hook"
 SEPARATORS = {";", "&", "&&", "|", "||", "(", ")", "\n", ";;", "|&"}
 LEADS = {"sudo", "env", "nohup", "time", "exec", "command", "then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "nice", "caffeinate"}
 SHELLS = {"sh", "bash", "zsh", "dash"}
+MOVES = {"cd", "pushd", "popd"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -58,15 +59,18 @@ def _unguarded() -> list:
 
 
 def _git(args, cwd="") -> str:
-    at, where = 0, cwd or ""
+    """`cwd` None: the line points git elsewhere (GIT_DIR, say), so no repo is known and none is exempt."""
+    at, where = 0, cwd
     while at < len(args) and args[at].startswith("-"):
-        if args[at] == "-C" and at + 1 < len(args):  # each -C is taken from the one before, as git does
+        if args[at] == "-C" and at + 1 < len(args) and where is not None:  # each -C is taken from the one before, as git does
             path = os.path.expanduser(args[at + 1])
             where = os.path.join(where, path) if where or os.path.isabs(path) else ""
+        if args[at].split("=", 1)[0] in ("--git-dir", "--work-tree"):
+            where = None
         at += 2 if args[at] in ("-C", "-c", "--git-dir", "--work-tree") else 1
     if at >= len(args) or args[at] != "push":
         return ""
-    if os.path.isabs(where):
+    if where and os.path.isabs(where):
         repos = _unguarded()
         if repos and lab.inside(where, repos):
             return ""
@@ -98,9 +102,15 @@ def _one(words, cwd="") -> str:
 
 
 def refused(command, cwd="") -> str:
-    """Why this command may not run from `cwd`, or an empty string."""
+    """Why this command may not run from `cwd`, or an empty string. A line that moves (`cd`, `pushd`) has no cwd a push can be
+    exempt by, only an absolute `git -C`; one that names GIT_DIR or GIT_WORK_TREE has no exempt push at all."""
     text = str(command or "")
-    for words in _words(text):
+    commands = _words(text)
+    if cwd is not None and re.search(r"\bGIT_(DIR|WORK_TREE)\b", text):
+        cwd = None
+    elif cwd and any(os.path.basename((_strip_leads(words) or [""])[0]) in MOVES for words in commands):
+        cwd = ""
+    for words in commands:
         why = _one(words, cwd)
         if why:
             return why

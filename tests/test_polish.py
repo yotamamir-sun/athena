@@ -483,6 +483,12 @@ class Rules(Case):
         for command in (f"git -C {other} push origin main", "git -C ../other push -f", f"git -C {fork} -C ../other push origin main"):
             self.assertTrue(rules.refused(command, cwd=str(fork)), command)  # -C goes before the cwd
         self.assertTrue(rules.refused("git -C athena push -f", cwd=""), "a relative -C with no cwd is no repo")
+        for command in (f"cd {other} && git push origin main", f"(cd {other}; git push -f)", f"pushd {other}; git push origin main",
+                        "cd .. && git push -f", f"cd {other} && bash -c 'git push -f'", f"git --git-dir={other}/.git push origin main",
+                        f"git --work-tree {other} push -f", f"GIT_DIR={other}/.git git push -f", f"env GIT_WORK_TREE={other} git push -f",
+                        f"export GIT_DIR={other}/.git; git push -f", f"bash -c 'cd {other}; git push -f'", f"git -C {fork} --git-dir={other}/.git push -f"):
+            self.assertTrue(rules.refused(command, cwd=str(fork)), command)  # the push runs somewhere the line moved it to
+        self.assertEqual(rules.refused(f"cd {other} && git -C {fork} push mine main", cwd=str(other)), "", "an absolute -C still names the repo")
         out = json.loads(hooks.main_hook(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(other),
                                                      "tool_input": {"command": "git push mine main"}}), {"ATHENA_WORKER": "w"}))
         self.assertIn("default branch", out["hookSpecificOutput"]["permissionDecisionReason"])

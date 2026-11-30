@@ -307,8 +307,10 @@ after `&&`, `;` or a newline, in a subshell, under `sh -c` or `eval`; quoted wor
 The two push rules don't hold in a repo listed in `push_unguarded_repos` (a top-level key in `config.json`, a list of
 local repo paths, `~` allowed, empty by default), such as the human's own athena fork: any push goes there, `main` and
 force included. The repo is the hook event's `cwd`, or the `git -C <path>` on the line when there is one, resolved to
-its real path; a folder inside a listed repo counts. A `cd` on the line is not followed, and a config that can't be
-read exempts nothing. The other rules hold everywhere.
+its real path; a folder inside a listed repo counts. A line that moves (`cd`, `pushd`) leaves only an absolute `-C` to
+exempt a push, and one that points git elsewhere (`--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`) exempts none.
+The key is per local repo, not per remote. A worker's worktree sits outside the main checkout, so it needs an entry of its own.
+A config that can't be read exempts nothing. The other rules hold everywhere.
 
 It guards against mistakes, not against a script: what a script does inside isn't on the line.
 
