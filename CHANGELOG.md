@@ -2,6 +2,10 @@
 
 ## 1.0.1
 
+- **Push anything in your own fork.** `push_unguarded_repos` in `config.json` lists local repo paths (empty by
+  default) where the git guard lets any push through, `main` and force pushes included, so HQ can push the merged main
+  to the human's own athena fork. The repo is the hook's `cwd` or a `git -C <path>` on the line; every other repo keeps
+  the default-branch and force-push refusals. See ARCHITECTURE.md, Rules.
 - **Send buttons on the row.** A PR waiting on the human to send it (no reviewer requested; approved in a repo athena
   merges) shows **Review + post** (`review-post`: HQ requests the repo's reviewer team and posts it in #open-prs, always
   together) and **Auto-merge** (`auto-merge`, at the head the page showed: HQ marks it ready and turns on auto-merge) on

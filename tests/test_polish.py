@@ -449,6 +449,61 @@ class Rules(Case):
                         "kill -1", "launchctl list", "pmset -g", "go test ./...", "make test"):  # the human's own settings, as in athena
             self.assertEqual(rules.refused(command), "", command)
 
+    def _fork_and_other(self):
+        fork, other = self.home / "code" / "athena", self.home / "code" / "other"
+        for folder in (fork / "athena" / "caps", other, self.home / "code" / "athena-x"):
+            folder.mkdir(parents=True, exist_ok=True)
+        return fork, other
+
+    def test_any_push_goes_in_a_repo_listed_as_unguarded(self):
+        fork, other = self._fork_and_other()
+        (self.home / "fork-link").symlink_to(fork)
+        self.write_config(push_unguarded_repos=["~/code/athena"])
+        pushes = ("git push mine main", "git push mine HEAD:refs/heads/master", "git push --force mine main", "git push -f mine x",
+                  "git push mine +main", "bash -c 'git push -f mine main'", "git fetch mine && git push mine main")
+        for cwd in (fork, fork / "athena" / "caps", self.home / "fork-link"):
+            for command in pushes:
+                self.assertEqual(rules.refused(command, cwd=str(cwd)), "", (cwd, command))
+        for command in (f"git -C {fork} push mine main", "git -C ~/code/athena push mine main", "git -C ../athena push -f mine main",
+                        f"git -C {self.home} -C code/athena push mine main", f"git -c a.b=c -C {fork / 'athena'} push --force mine main"):
+            self.assertEqual(rules.refused(command, cwd=str(other)), "", command)
+        out = hooks.main_hook(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(fork),
+                                          "tool_input": {"command": "git push mine main"}}), {"ATHENA_WORKER": "w"})
+        self.assertEqual(out, "", "the hook reads the event's cwd")
+        for command in ("gh pr merge 5 --admin", "rex server stop"):  # only pushes are let through
+            self.assertTrue(rules.refused(command, cwd=str(fork)), command)
+
+    def test_every_other_repo_keeps_the_push_rules_with_the_key_set(self):
+        fork, other = self._fork_and_other()
+        self.write_config(push_unguarded_repos=[str(fork)])
+        for command in ("git push origin main", "git push -f", "git push --force origin b", "git push origin +b"):
+            self.assertEqual(rules.refused(command, cwd=str(other)), rules.refused(command), command)
+            self.assertTrue(rules.refused(command, cwd=str(self.home / "code" / "athena-x")), command)  # a name that starts the same
+            self.assertTrue(rules.refused(command, cwd=str(self.home / "code")), command)  # the folder that holds it
+        for command in (f"git -C {other} push origin main", "git -C ../other push -f", f"git -C {fork} -C ../other push origin main"):
+            self.assertTrue(rules.refused(command, cwd=str(fork)), command)  # -C goes before the cwd
+        self.assertTrue(rules.refused("git -C athena push -f", cwd=""), "a relative -C with no cwd is no repo")
+        for command in (f"cd {other} && git push origin main", f"(cd {other}; git push -f)", f"pushd {other}; git push origin main",
+                        "cd .. && git push -f", f"cd {other} && bash -c 'git push -f'", f"git --git-dir={other}/.git push origin main",
+                        f"git --work-tree {other} push -f", f"GIT_DIR={other}/.git git push -f", f"env GIT_WORK_TREE={other} git push -f",
+                        f"export GIT_DIR={other}/.git; git push -f", f"bash -c 'cd {other}; git push -f'", f"git -C {fork} --git-dir={other}/.git push -f"):
+            self.assertTrue(rules.refused(command, cwd=str(fork)), command)  # the push runs somewhere the line moved it to
+        self.assertEqual(rules.refused(f"cd {other} && git -C {fork} push mine main", cwd=str(other)), "", "an absolute -C still names the repo")
+        out = json.loads(hooks.main_hook(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(other),
+                                                     "tool_input": {"command": "git push mine main"}}), {"ATHENA_WORKER": "w"}))
+        self.assertIn("default branch", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_with_the_key_empty_or_missing_nothing_changes(self):
+        fork, _ = self._fork_and_other()
+        for fields in ({}, {"push_unguarded_repos": []}, {"push_unguarded_repos": None}, {"push_unguarded_repos": str(fork)}):
+            self.write_config(**fields)
+            for command in ("git push mine main", "git push -f mine x", f"git -C {fork} push mine main"):
+                self.assertEqual(rules.refused(command, cwd=str(fork)), rules.refused(command), (fields, command))
+                self.assertTrue(rules.refused(command, cwd=str(fork)), (fields, command))
+        (self.state / "config.json").write_text("{not json")
+        config.reset()
+        self.assertTrue(rules.refused("git push mine main", cwd=str(fork)), "a config that doesn't parse lets nothing through")
+
     def test_the_hook_answers_in_claudes_words_and_only_for_bash(self):
         out = json.loads(hooks.main_hook(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push -f"}}), {"ATHENA_WORKER": "w"}))
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")

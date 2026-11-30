@@ -9,6 +9,8 @@ DEFAULTS = {
     "worktree_root": None,
     "human_merge_repos": [],
     "reapproval_repos": [],
+    # Local repo paths (the human's own fork, say) where athena's git guard lets any push through, main and force included.
+    "push_unguarded_repos": [],
     "model": "opus",
     "effort": "high",
     "slack_channels": [],
