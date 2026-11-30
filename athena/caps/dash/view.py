@@ -27,7 +27,11 @@ NEEDS_SHOWN = 7
 SHORT_MAX = 48
 REPORT_ITEM_MAX = 80
 PILL_ITEM = "pr:"
-SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…"}
+# A PR's button answers. request-review and post-open-prs are no longer offered: kept so an answer queued before Review + post
+# replaced them still shows as sent.
+SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
+             "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
+SENDS = {"review-post", "auto-merge"}  # the two ways the human sends a PR: either may be queued while the other is
 DOCTOR_FIX = "Install its service to run it every minute: athena services install. To check once now: athena doctor --fix."
 
 
@@ -48,34 +52,35 @@ class Actions:
     recheck: bool = False
     hides: bool = False
     for_pr: bool = False
-    request_review: bool = False
     go: bool = False
-    head: str = ""
+    head: str = ""  # the PR head a go or an auto-merge is for
     open_pr: str = ""
     num: str = ""
-    post_open_prs: bool = False
+    review_post: bool = False  # Review + post: athena requests the repo's reviewer team and posts it in #open-prs
+    auto_merge: bool = False  # Auto-merge: athena marks it ready and turns on auto-merge at head
+    options_on_row: bool = False  # a decision with no rec: its few options are its row's one-click calls
 
     def row_options(self) -> list:
-        """An item's row offers only its one-click calls; its options are in its full view."""
-        if self.open or len(self.options) > OPTIONS_MAX:
+        """An item's row offers only its one-click calls; its options are in its full view, unless they are its few calls."""
+        if len(self.options) > OPTIONS_MAX or self.open and not self.options_on_row:
             return []
         return self.options
 
     def on_row(self) -> bool:
         return bool(self.row_options() or self.take_rec or self.done or self.snooze or self.undo or self.open or
-                    (not self.open and (self.discuss or self.reply)) or self.dismiss or self.recheck or self.request_review or
-                    self.go or self.open_pr or self.post_open_prs)
+                    (not self.open and (self.discuss or self.reply)) or self.dismiss or self.recheck or self.review_post or
+                    self.auto_merge or self.go or self.open_pr)
 
     def allows(self, option="", text="", discuss=False) -> bool:
         if discuss:
             return self.discuss
         if text:
             return self.reply
-        special = {"dismiss": self.dismiss, "recheck": self.recheck, "request-review": self.request_review, "go": self.go,
-                   UNDO_DEFAULT: bool(self.undo), "post-open-prs": self.post_open_prs}
-        if option in special:
-            return special[option]
-        return any(o.id == option for o in self.options)
+        if option != "dismiss" and any(o.id == option for o in self.options):
+            return True  # an item's own option, even one named as a PR's button is (a send decision's Review + post, Auto-merge)
+        special = {"dismiss": self.dismiss, "recheck": self.recheck, "go": self.go, UNDO_DEFAULT: bool(self.undo),
+                   "review-post": self.review_post, "auto-merge": self.auto_merge}
+        return special.get(option, False)
 
 
 @dataclass
@@ -382,6 +387,8 @@ def place_items(v: View, s: Snapshot, now: float):
             acts.discuss = acts.reply = acts.hides = acts.rule = acts.snooze = True
             if a.rec:
                 acts.take_rec = a.option(a.rec)
+            else:
+                acts.options_on_row = True  # no rec to take: its options themselves, when they are few enough
             if a.auto:
                 it.auto_at = apply_at(a, s.last_seen, now)
             it.icon = "ask"
@@ -477,23 +484,30 @@ def place_move(v: View, it: Item, m):
         return
     if m.needs:
         if key:
-            it.actions = pr_actions(it, m, v.posted is not None)
+            it.actions = pr_actions(it, m)
         v.needs_you.append(it)
     else:
         v.in_progress.append(it)
 
 
-def pr_actions(it: Item, m, open_prs: bool) -> Actions:
+def can_auto_merge(p, m) -> bool:
+    """Auto-merge is offered where athena merges on the human's word, while GitHub shows it off, at a head the answer can name."""
+    return m is not None and m.athena_merges and not p.auto_merge and p.head != ""
+
+
+def pr_actions(it: Item, m) -> Actions:
     """A Needs you PR row's buttons, by why it needs the human."""
     key = pr_key(it.raw_pr.url)
     a = Actions(item=PILL_ITEM + key, discuss=True, for_pr=True)
-    if m.kind == "unrequested":
-        a.request_review, a.post_open_prs = True, open_prs
+    if m.kind == "unrequested":  # the human sends it: Review + post, Auto-merge, or both, in either order
+        a.review_post = True
+        a.auto_merge, a.head = can_auto_merge(it.raw_pr, m), it.raw_pr.head
     elif m.kind == "failing":
         a.recheck = True
     elif m.kind in ("approved", "mergeable"):
         a.open_pr, a.num = it.raw_pr.url, f"#{pr_number_of(key)}"
         a.go, a.head = m.athena_merges and it.raw_pr.head != "", it.raw_pr.head
+        a.auto_merge = m.kind == "approved" and can_auto_merge(it.raw_pr, m)
     elif m.kind == "changes":
         a.open_pr, a.num = it.raw_pr.url, f"#{pr_number_of(key)}"
     else:
@@ -501,17 +515,32 @@ def pr_actions(it: Item, m, open_prs: bool) -> Actions:
     return a
 
 
+def clashes(a: str, b: str) -> bool:
+    """Whether a PR's button answer b waits while a is queued for it: one at a time, but Review + post and Auto-merge each leave the
+    other offered."""
+    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a not in SENDS or b not in SENDS)
+
+
+BUTTONS = {"review-post": "review_post", "auto-merge": "auto_merge", "recheck": "recheck", "go": "go"}
+
+
 def mark_sent(v: View, actions, now: float):
-    """A PR row whose button answer athena has queued says so, and offers it again only once done, undone or stuck."""
+    """A PR row whose button answer athena has queued says so, and offers that answer, and any that waits on it, again only once done,
+    undone or stuck. A PR's pill on the Awaiting review row keeps its Auto-merge until one is queued."""
     sent = {}
     for a in actions:
         if a.status == "queued" and now - a.ts < STUCK_AFTER and SENT_TEXT.get(a.option):
-            sent[a.item] = SENT_TEXT[a.option]
+            sent.setdefault(a.item, []).append(a.option)
     for it in v.needs_you:
         a = it.actions
         if a is not None and a.for_pr and sent.get(a.item):
-            it.sent = sent[a.item]
-            a.request_review = a.recheck = a.go = a.post_open_prs = False
+            it.sent = ", ".join(dict.fromkeys(SENT_TEXT[o] for o in sent[a.item]))
+            for option, attr in BUTTONS.items():
+                if any(clashes(q, option) for q in sent[a.item]):
+                    setattr(a, attr, False)
+    for p in v.pills.values():
+        if p.actions.auto_merge and any(clashes(q, "auto-merge") for q in sent.get(p.actions.item, [])):
+            p.actions.auto_merge = False
 
 
 def place_live(v: View, it: Item, w, hook: Hook, state: str, pr):
@@ -738,6 +767,8 @@ def stack_awaiting(v: View, stacks, dismissed, queued, now: float):
 
     def pill(node, waits_on):
         p = new_pill(node[0], pr_key(node[0].raw_pr.url))
+        if node[1] and can_auto_merge(node[0].raw_pr, node[0].raw_pr.move):
+            p.actions.auto_merge = True  # sent for review, not yet set to merge itself: the other half of sending it stays
         if waits_on:
             p.waits_on = f"#{pr_number_of(waits_on)}"
         ts = queued.get(p.actions.item)
@@ -770,7 +801,8 @@ def new_pill(it: Item, key: str) -> Pill:
     title = (it.raw_pr.title or "").strip() or it.title or repo_name(key)
     n = pr_number_of(key)
     return Pill(id=f"aw-{slug(repo_of(key))}-{n}", key=key, url=it.raw_pr.url, title=title, short=short_title(title), num=f"#{n}",
-                label=it.label, posted=it.posted, head=it.raw_pr.head, actions=Actions(item=PILL_ITEM + key, recheck=True, dismiss=True))
+                label=it.label, posted=it.posted, head=it.raw_pr.head,
+                actions=Actions(item=PILL_ITEM + key, recheck=True, dismiss=True, head=it.raw_pr.head))
 
 
 def short_title(s: str) -> str:

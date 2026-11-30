@@ -29,6 +29,7 @@ SETTLE_AFTER = 6  # seconds an answer can still be undone; `item queue` and the 
 SNOOZE_MAX = 60 * 24 * 3600
 DISMISS_AGE = 30 * 24 * 3600
 SEARCH_MAX = 50
+HEADED = ("go", "auto-merge")  # answers bound to the PR head the page showed
 FLAME_SCOPE = re.compile(r"^(athena|hq|workers|all|worker:[A-Za-z0-9._+:/@-]{1,40}|ticket:[A-Za-z0-9._+:/@-]{1,40})$")
 FLAME_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PREVIEWS = "previews"
@@ -234,15 +235,16 @@ class Server:
                 raise HTTPError(400, f"a reply is 1 to {TEXT_MAX} characters")
         if sum((bool(option), text_given, bool(discuss))) != 1 or seq != 0:
             raise HTTPError(400, "one answer per POST")
-        if head and (option != "go" or not HEAD_TEXT.match(head)):
-            raise HTTPError(400, "a head goes with a go only")
+        headed = option in HEADED and item.startswith(view.PILL_ITEM)  # an item's own option may share a PR button's name
+        if head and (not headed or not HEAD_TEXT.match(head)):
+            raise HTTPError(400, "a head goes with a go or an auto-merge only")
         _, v, _ = self.snapshot()
         acts = v.actionable.get(item)
         if acts is None or not acts.allows(option, text, discuss):
             raise HTTPError(422, "the page does not offer that answer")
         if rule and (not acts.rule or discuss):
             raise HTTPError(422, "don't ask again goes with an answer to a decision")
-        if option == "go" and (not acts.head or head != acts.head):
+        if headed and (not acts.head or head != acts.head):
             raise HTTPError(409, "the PR moved on: look again")
         pill = v.pills.get(item)
         if pill is not None and option == "dismiss":
@@ -253,7 +255,7 @@ class Server:
             # The page check ran outside the lock: an item a second tab answered meanwhile is refused here, and so is a PR's button
             # answer while one of them is queued for it. An item shown again as stuck takes a new one; a worker's row takes any number.
             for a in cur.values():
-                if (acts.hides or view.SENT_TEXT.get(option) and view.SENT_TEXT.get(a.option)) and a.item == item and \
+                if (acts.hides or item.startswith(view.PILL_ITEM) and view.clashes(a.option, option)) and a.item == item and \
                         a.status == "queued" and now - a.ts < view.STUCK_AFTER:
                     raise HTTPError(409, "already answered")
             line = {"seq": top + 1, "ts": now, "item": item, "status": "queued"}
@@ -265,7 +267,7 @@ class Server:
                 line["text"] = text
             else:
                 line["option"] = option
-                if option == "go":
+                if headed:
                     line["head"] = head
             return line
         return self.append_action(queue_it)["seq"]

@@ -656,23 +656,117 @@ class DashButtons(Case):
         self.assertEqual((self.entry()["worker"], self.entry()["reply"]), ("w1", "use the staging db"))
         self.assertEqual(self.post({"item": "w-w1", "option": "go"})[0], 422, "no button the row does not show")
 
-    def test_request_review_on_no_reviewer_requested(self):
-        self.worker_with_pr(review="REVIEW_REQUIRED")
-        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 202)
-        self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "request-review"})
-        entry = self.entry()
-        self.assertEqual((entry["pr"], entry["url"], entry["option"]["label"]), ("o/r#41", "https://github.com/o/r/pull/41", "Request review"))
-        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 422, "one button answer at a time")
-        self.assertIn("review request sent", self.main_html())
+    def row_buttons(self, item="pr:o/r#41") -> str:
+        """The data-option of each button the page shows for item, in order: its row's, or its pill's on the Awaiting review row."""
+        import re
+        page = self.main_html()
+        found = re.search(r'<div class="acts[^"]*" data-item="' + re.escape(item) + r'"[^>]*>(.*?)</div>', page, re.S)
+        return " ".join(re.findall(r'data-option="([^"]+)"', found.group(1))) if found else ""
 
-    def test_post_to_open_prs_only_once_the_lane_is_set_up(self):
+    def test_a_pr_to_send_offers_review_post_and_auto_merge(self):
+        """No reviewer requested, in a repo athena merges: Review + post and Auto-merge on its row, each its own queue entry, and a click
+        on one leaves the other offered. Auto-merge names the head the page showed, as a go does."""
         self.worker_with_pr(review="REVIEW_REQUIRED")
-        store.path("open-prs-posted.json").unlink()
+        self.assertEqual(self.row_buttons(), "review-post auto-merge")
+        page = self.main_html()
+        self.assertIn('data-option="review-post" aria-label="Review + post"', page)
+        self.assertIn('data-option="auto-merge" data-head="abcdef1234567" aria-label="Auto-merge"', page)
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 202)
+        self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "review-post"})
+        entry = self.entry()
+        self.assertEqual((entry["pr"], entry["url"], entry["option"]), ("o/r#41", "https://github.com/o/r/pull/41",
+                                                                       {"id": "review-post", "label": "Review + post", "do": "reply"}))
+        self.assertEqual(self.row_buttons(), "auto-merge", "Review + post sent: Auto-merge stays")
+        self.assertIn("review &#43; post sent", self.main_html())
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422, "one Review + post at a time")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge"})[0], 409, "an auto-merge with no head")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "0000000"})[0], 409, "the PR moved on")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 202)
+        self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "auto-merge", "head": "abcdef1234567"})
+        entry = self.entry()
+        self.assertEqual((entry["option"], entry["head"]), ({"id": "auto-merge", "label": "Auto-merge", "do": "reply"}, "abcdef1234567"))
+        self.assertEqual(self.row_buttons(), "", "both sent")
+        self.assertIn("review &#43; post sent, auto-merge sent", self.main_html())
+
+    def test_auto_merge_first_leaves_review_post(self):
+        self.worker_with_pr(review="REVIEW_REQUIRED")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 202)
+        self.assertEqual(self.row_buttons(), "review-post", "Auto-merge sent: Review + post stays")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 202)
+
+    def test_once_posted_auto_merge_stays_and_review_post_goes(self):
+        """HQ did Review + post: the PR is in open-prs-posted.json, or a reviewer is requested, so it awaits a teammate's review on the
+        Awaiting review row. Its pill there keeps Auto-merge (with the head) and offers no Review + post."""
+        self.worker_with_pr(review="REVIEW_REQUIRED")
+        store.write_json(store.path("open-prs-posted.json"), {"o/r#41": f"{time.time():.6f}"})
+        self.assertEqual(self.row_buttons(), "recheck auto-merge dismiss", "posted in #open-prs")
+        self.assertIn('class="pill automerge" data-option="auto-merge" data-head="abcdef1234567"', self.main_html())
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 202)
+        self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "auto-merge", "head": "abcdef1234567"})
+        self.assertEqual(self.row_buttons(), "recheck dismiss", "auto-merge sent from the pill")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422, "already posted")
+
+    def test_with_a_reviewer_requested_review_post_goes(self):
+        self.worker_with_pr(review="REVIEW_REQUIRED", requested=["acme/web-team"])
+        self.assertEqual(self.row_buttons(), "recheck auto-merge dismiss")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422)
+
+    def test_once_auto_merge_is_on_review_post_stays_and_auto_merge_goes(self):
+        self.worker_with_pr(review="REVIEW_REQUIRED", autoMergeRequest={"enabledAt": "2026-11-30T10:00:00Z"})
+        self.assertEqual(self.row_buttons(), "review-post", "auto-merge on: no Auto-merge")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 422)
+        # Posted too: both sends done, so it awaits review with neither button.
+        store.write_json(store.path("open-prs-posted.json"), {"o/r#41": f"{time.time():.6f}"})
+        self.assertEqual(self.row_buttons(), "recheck dismiss")
+
+    def test_approved_with_auto_merge_off_offers_it_beside_merge(self):
+        self.worker_with_pr(review="APPROVED")
+        self.assertEqual(self.row_buttons(), "go auto-merge")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 202)
+        self.assertEqual(self.row_buttons(), "", "one answer at a time beside a go")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "go", "head": "abcdef1234567"})[0], 422)
+
+    def test_no_auto_merge_where_the_human_merges(self):
+        self.worker_with_pr(review="REVIEW_REQUIRED", repo="kept")
+        self.assertEqual(self.row_buttons(), "review-post")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 422)
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 202, "Review + post is the human's to send anywhere")
+
+    def test_the_replaced_buttons_are_not_offered_and_their_entries_still_read(self):
+        self.worker_with_pr(review="REVIEW_REQUIRED")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 422)
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "post-open-prs"})[0], 422)
-        store.write_json(store.path("open-prs-posted.json"), {})
-        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "post-open-prs"})[0], 202)
-        self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "post-open-prs"})
-        self.assertEqual(self.entry()["option"]["label"], "Post to #open-prs")
+        self.assertNotIn('data-option="request-review"', self.main_html())
+        self.assertNotIn('data-option="post-open-prs"', self.main_html())
+        # Entries filed before the change still read as what they were, and still show as sent on the row.
+        items.answer("pr:o/r#41", now=time.time() - 60, hides=False, option="request-review")
+        self.assertIn("review request sent", self.main_html())
+        self.assertEqual(self.row_buttons(), "", "one at a time beside an old answer")
+        items.answer("pr:o/r#99", now=time.time() - 60, hides=False, option="post-open-prs")
+        got = {e["pr"]: e["option"] for e in items.queue()}
+        self.assertEqual(got, {"o/r#41": {"id": "request-review", "label": "Request review", "do": "reply"},
+                               "o/r#99": {"id": "post-open-prs", "label": "Post to #open-prs", "do": "reply"}})
+
+    def test_an_auto_merge_without_a_head_reads_as_nothing_to_do(self):
+        store.append_line(store.path("actions.jsonl"), {"seq": 1, "ts": time.time() - 60, "item": "pr:o/r#41", "status": "queued",
+                                                        "option": "auto-merge"})
+        self.assertEqual(items.queue()[0]["option"], {"id": "auto-merge-without-head", "label": "Auto-merge", "do": "dismiss"})
+
+    def test_a_decision_with_two_options_and_no_rec_offers_both_on_its_row(self):
+        items.add("Send #41?", name="Send it", kind="decision", options=["Review + post:send", "Auto-merge:timer"])
+        self.assertEqual(self.row_buttons("a1"), "review-post auto-merge")
+        page = self.main_html()
+        self.assertIn('<button type="button" class="pill" data-option="review-post"><svg class="pi" aria-hidden="true"><use href="#i-send"/>'
+                      '</svg>Review &#43; post</button>', page)
+        self.assertEqual(self.post({"item": "a1", "option": "auto-merge"})[0], 202)
+        self.assertEqual(self.entry()["option"], {"id": "auto-merge", "label": "Auto-merge", "do": "reply", "icon": "timer"},
+                         "the decision's own option, not the PR button of that name")
+        self.assertNotIn("head", self.queued())
+
+    def test_a_decision_with_a_rec_keeps_take_rec_on_its_row(self):
+        items.add("Send #41?", name="Send it", kind="decision", options=["Review + post", "Auto-merge"], rec="auto-merge")
+        self.assertEqual(self.row_buttons("a1"), "auto-merge", "Take rec, the options in the full view")
+        self.assertIn("Take rec", self.main_html())
 
     def test_recheck_on_checks_failing(self):
         spawn_record("old", self.tmp, self.tmp)

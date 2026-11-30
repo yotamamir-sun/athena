@@ -539,31 +539,42 @@ def _fold(lines) -> dict:
 
 UNDO_DEFAULT = "undo-default"
 STUCK_AFTER = 600
+# A PR row's buttons. request-review and post-open-prs are no longer offered (Review + post replaced the two): kept so an answer
+# queued before then still reads as what it was.
 PR_OPTIONS = {"recheck": {"id": "recheck", "label": "Re-check and fix", "do": "reply"},
-              "request-review": {"id": "request-review", "label": "Request review", "do": "reply"},
+              "review-post": {"id": "review-post", "label": "Review + post", "do": "reply"},
+              "auto-merge": {"id": "auto-merge", "label": "Auto-merge", "do": "reply"},
               "go": {"id": "go", "label": "Merge", "do": "reply"},
+              "request-review": {"id": "request-review", "label": "Request review", "do": "reply"},
               "post-open-prs": {"id": "post-open-prs", "label": "Post to #open-prs", "do": "reply"}}
-SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…"}
+SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
+             "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
+SENDS = {"review-post", "auto-merge"}  # either may be queued while the other is, as the dash's view.clashes
+HEADED = {"go": "go-without-head", "auto-merge": "auto-merge-without-head"}  # answers bound to a PR head; without one, nothing to do
 _PILL = re.compile(r"^pr:([a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100})#([1-9][0-9]{0,9})$")
 _HEAD = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 def answer(item_id, now=None, hides=True, **fields) -> dict:
     """An answer from the page: queued for HQ, as the human or a default that applied gave it. As the old dash: an item whose answer hides
-    it takes one at a time, and so does a PR's button (Re-check, Request review, Post, Merge); a worker's row or a Discuss takes any
-    number. An answer stuck past STUCK_AFTER takes a new one."""
+    it takes one at a time, and so does a PR's button (Re-check, Merge), but Review + post and Auto-merge each leave the other; a
+    worker's row or a Discuss takes any number. An answer stuck past STUCK_AFTER takes a new one."""
     now = time.time() if now is None else now
     with store.locked("ask.lock"):
         lines = _fold(_action_lines())
         for a in lines.values():
             if a.get("item") != item_id or a["status"] != "queued" or now - float(a["ts"]) >= STUCK_AFTER:
                 continue
-            if hides or SENT_TEXT.get(fields.get("option")) and SENT_TEXT.get(a.get("option")):
+            if hides or _clashes(a.get("option"), fields.get("option")):
                 raise UserError(f"{item_id} is already answered")
         seq = max(lines, default=0) + 1
         record = {"seq": seq, "ts": now, "item": item_id, "status": "queued", **fields}
         store.append_line(_actions(), record)
     return record
+
+
+def _clashes(a, b) -> bool:
+    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a not in SENDS or b not in SENDS)
 
 
 def undo(seq, now=None) -> bool:
@@ -610,11 +621,11 @@ def queue(now=None, permissions=False) -> list:
                 option = {"id": UNDO_DEFAULT, "label": "Undo " + str(item["applied"].get("label") or ""), "do": "reply"}
             elif pill and answered["option"] in PR_OPTIONS:
                 option = dict(PR_OPTIONS[answered["option"]])
-                if answered["option"] == "go":
+                if answered["option"] in HEADED:
                     if _HEAD.match(str(answered.get("head") or "")):
                         entry["head"] = answered["head"]
                     else:
-                        option = {"id": "go-without-head", "label": "Merge", "do": "dismiss"}
+                        option = {"id": HEADED[answered["option"]], "label": option["label"], "do": "dismiss"}
             entry["option"] = option or {"id": answered["option"]}
         for key in ("auto", "rule"):
             if answered.get(key):

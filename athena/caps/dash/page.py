@@ -303,6 +303,10 @@ class Page:
             if a.recheck:
                 acts += ('<button type="button" class="pill recheck" data-option="recheck" aria-label="Re-check and fix">'
                          '<svg class="pi" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>')
+            if a.auto_merge:
+                acts += (f'<button type="button" class="pill automerge" data-option="auto-merge" data-head="{e(a.head)}" '
+                         'aria-label="Auto-merge: mark it ready and turn on auto-merge">'
+                         '<svg class="pi" aria-hidden="true"><use href="#i-timer"/></svg></button>')
             if a.dismiss:
                 acts += ('<button type="button" class="pill dismiss" data-option="dismiss" data-hides aria-label="Dismiss">'
                          '<svg class="pi" aria-hidden="true"><use href="#i-x"/></svg></button>')
@@ -333,12 +337,9 @@ class Page:
             out.append(f'<button type="button" class="pill" data-do="done">{self.pi("check")}Done</button>')
         if a.snooze:
             out.append(f'<button type="button" class="pill" data-do="snooze" data-tip="Until tomorrow 09:00">{self.pi("clock")}Snooze</button>')
-        if a.post_open_prs:
-            out.append(f'<button type="button" class="pill" data-option="post-open-prs" aria-label="Post to #open-prs">{self.pi("send")}'
-                       "Post to #open-prs</button>")
-        if a.request_review:
-            out.append(f'<button type="button" class="pill" data-option="request-review" aria-label="Request review">{self.pi("eye")}'
-                       "Request review</button>")
+        if a.review_post:
+            out.append(f'<button type="button" class="pill" data-option="review-post" aria-label="Review + post" data-tip="Request its '
+                       f'reviewer team and post it in #open-prs">{self.pi("send")}Review + post</button>')
         if a.recheck:
             out.append(f'<button type="button" class="pill" data-option="recheck" aria-label="Re-check and fix">{self.pi("rotate-ccw")}'
                        "Re-check</button>")
@@ -347,6 +348,9 @@ class Page:
         if a.go:
             out.append(f'<button type="button" class="pill" data-option="go" data-head="{e(a.head)}" aria-label="Merge: tell athena go">'
                        f'{self.pi("git-merge")}Merge</button>')
+        if a.auto_merge:
+            out.append(f'<button type="button" class="pill" data-option="auto-merge" data-head="{e(a.head)}" aria-label="Auto-merge" '
+                       f'data-tip="Mark it ready and turn on auto-merge">{self.pi("timer")}Auto-merge</button>')
         if a.dismiss:
             out.append(f'<button type="button" class="pill dismiss" data-option="dismiss" aria-label="Dismiss">{self.pi("x")}</button>')
         if not a.open:
