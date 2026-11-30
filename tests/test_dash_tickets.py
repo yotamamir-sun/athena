@@ -166,6 +166,17 @@ class View(Case):
         self.assertIn('b#2</a> <span class="state draft">draft</span> <span class="checks pending">checks running</span>', html)
         self.assertEqual(idx.tickets["PLT-1"].state, "draft")
 
+    def test_a_pr_known_by_its_url_alone_is_unknown_not_open(self):
+        """A retirement with no PR summary records only the URL: that PR is neither open nor keeps its ticket in the view."""
+        old = NOW - view.DONE_WINDOW - 60
+        s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="retired", updated=old)],
+                     history=[HistoryEntry(ts=old, name="w", pr=PR(url="https://github.com/a/b/pull/3", number=3))])
+        _, idx = index(s)
+        self.assertEqual([(p.state, p.split) for p in idx.tickets["PLT-1"].prs], [("unknown", [])])
+        self.assertFalse(idx.tickets["PLT-1"].active)
+        self.assertEqual(idx.tickets["PLT-1"].state, "PR state unknown")
+        self.assertEqual(idx.shown, [])
+
     def test_an_old_closed_ticket_leaves_the_view(self):
         s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="retired", updated=NOW - view.DONE_WINDOW - 60)])
         _, idx = index(s)
@@ -225,6 +236,23 @@ class Served(Case):
         cleared = self.get(base, "/")
         self.assertNotIn("ticket-filter", cleared)
         self.assertNotIn("ticket-filter", self.get(base, '/?ticket=%22%3E%3Cb%3E'), "a filter that is no ticket id is dropped")
+
+    def test_a_tickets_render_that_fails_keeps_the_last_good_pages(self):
+        """The Tickets view renders inside refresh's guard: a failure there never ends the poll or fails an answer."""
+        base = self.start()
+        good = self.get(base, "/tickets?fragment=1")
+        d = self.tmp / "tickets"
+        dash = server.Server(d, 0, "acme", athena=False)
+        dash.now = lambda: NOW
+        dash.refresh(True)
+        broken = page.Page.tickets_main
+        page.Page.tickets_main = lambda self, idx: (_ for _ in ()).throw(ValueError("year out of range"))
+        try:
+            (d / "watch.json").write_text((d / "watch.json").read_text().replace('"checks": "pending"', '"checks": "success"'))
+            self.assertFalse(dash.refresh(True))
+        finally:
+            page.Page.tickets_main = broken
+        self.assertEqual(dash.ticket_index()[1], good)
 
     def test_app_js_filters_by_the_chip(self):
         """app.js reads the chip's ticket and hides each row whose data-tickets lacks it; a group left empty hides (style.css)."""

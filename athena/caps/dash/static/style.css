@@ -297,10 +297,10 @@ main.full { display: block; max-width: 920px; }
 .ticket-prs a:hover { text-decoration: underline 1px currentColor; }
 .ticket-prs .split { margin: 3px 0 0 18px; }
 .ticket-prs .kind { font-weight: 600; color: var(--ink); margin-left: 18px; }
-.state { display: inline-block; padding: 0 6px; border: 1px solid var(--rule); border-radius: 9px; font-size: 12px; line-height: 17px; }
-.state.open { color: var(--ink); border-color: var(--muted); }
-.state.merged { color: var(--bg); background: var(--ink); border-color: var(--ink); }
-.state.closed, .state.none { border-style: dashed; }
+.ticket-prs .state { display: inline-block; padding: 0 6px; border: 1px solid var(--rule); border-radius: 9px; font-size: 12px; line-height: 17px; }
+.ticket-prs .state.open { color: var(--ink); border-color: var(--muted); }
+.ticket-prs .state.merged { color: var(--bg); background: var(--ink); border-color: var(--ink); }
+.ticket-prs :is(.state.closed, .state.none, .state.unknown) { border-style: dashed; }
 .worker { color: var(--ink); }
 /* The main screen filtered to one ticket: a chip above it says which and clears it; a group with none of its rows hides. */
 .ticket-filter { max-width: 1480px; margin: 0 auto 14px; padding-inline: 40px; display: flex; align-items: center; gap: 8px;

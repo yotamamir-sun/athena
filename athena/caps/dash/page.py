@@ -154,9 +154,10 @@ class Page:
                     f'<a class="pill clear" href="/" aria-label="Clear the ticket filter">{self.pi("x")}Clear</a></p>\n')
         return f"{self.head(view.title, scheme, token, boot, here='main')}\n{chip}<main>{self.main(view)}</main>\n{self.foot(boot)}"
 
-    def tickets_page(self, idx, scheme, token, boot) -> str:
+    def tickets_page(self, body, scheme, token, boot) -> str:
+        """The Tickets view around its <main>, rendered by the last refresh (tickets_main)."""
         return (f"{self.head('Tickets · athena', scheme, token, boot, here='tickets')}\n"
-                f'<main class="full tickets" data-view="tickets">{self.tickets_main(idx)}</main>\n{self.foot(boot)}')
+                f'<main class="full tickets" data-view="tickets">{body}</main>\n{self.foot(boot)}')
 
     def tickets_main(self, idx) -> str:
         """Each ticket athena tracks, a line per PR and per branch with no PR yet. Selecting one opens the main screen filtered to

@@ -436,7 +436,7 @@ const ticket = document.querySelector(".ticket-filter")?.dataset.ticket || "";
 // (/items), which also finds resolved and archived items.
 const search = document.querySelector(".search input");
 function filter() {
-  if (fullItem || searchPage || ticketsPage || !search) return;
+  if (fullItem || searchPage || !search) return; // on the Tickets view it filters the tickets
   const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
   for (const el of main.querySelectorAll("li.item[data-search]")) {
     const hay = [el, ...el.querySelectorAll("[data-search]")].map((n) => n.dataset.search || "").join(" ");

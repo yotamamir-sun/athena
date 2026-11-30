@@ -11,13 +11,12 @@ A ticket is a Linear id such as PLT-1234. It comes from, in order of trust:
   has shown its team prefix (PLT): so "UTF-8" or a branch named fix-2 is never a ticket.
 A worker with none of these (athena's own, such as athena-tickets) has no ticket."""
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Set
 
 from athena.caps.dash.state import PR, Snapshot, pr_key
 from athena.caps.dash.view import DONE_WINDOW, Part, View, pr_from_report, pr_number_of, status_split
 
-ID = re.compile(r"^([A-Z]{2,6})-([1-9][0-9]{0,6})$")
 _TEXT = re.compile(r"(?<![A-Za-z0-9-])([A-Z]{2,6})-([0-9]{1,7})(?![A-Za-z0-9])")
 _LEAD = re.compile(r"^\s*(?:\[([A-Za-z]{2,6})-([0-9]{1,7})\]|([A-Za-z]{2,6})-([0-9]{1,7})\s*:)")
 _BRANCH = re.compile(r"(?:^|/)([A-Za-z]{2,6})-?([0-9]{1,7})(?=$|[-_/.])")
@@ -151,6 +150,7 @@ class Index:
 
 def _merge(old: Optional[PR], new: PR) -> PR:
     """The newer reading of a PR, keeping what only the older one knew (its title, branch, base and owner)."""
+    new = replace(new)  # a copy: the view's rows hold the snapshot's own
     if old is None:
         return new
     for attr in ("title", "branch", "base", "owner"):
@@ -164,10 +164,13 @@ def _repo(path: str) -> str:
 
 
 def _pr_state(p: PR) -> str:
+    """Where GitHub last said it was; unknown when athena only recorded its URL (a report's, or a retirement's with no summary)."""
     if p.state == "MERGED":
         return "merged"
     if p.state == "CLOSED":
         return "closed"
+    if p.state != "OPEN":
+        return "unknown"
     return "draft" if p.draft else "open"
 
 
@@ -296,7 +299,7 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
 
 def _state(tk: Ticket):
     """A ticket's one word, and its glyph: where its PRs stand, else its worker's."""
-    states = [p.state for p in tk.prs]
+    states = [p.state for p in tk.prs if p.state != "unknown"]
     if "open" in states:
         if any(any(part.state == "bad" for part in p.split) for p in tk.prs if p.state == "open"):
             return "in review, held back", "fail"
@@ -307,6 +310,8 @@ def _state(tk: Ticket):
         return "merged", "merged"
     if states:
         return "closed", "retired"
+    if tk.prs and not tk.worker:
+        return "PR state unknown", "pr"
     if tk.worker:
         return "working, no PR yet", "working"
     if tk.items:
