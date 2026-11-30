@@ -76,7 +76,7 @@ The kernel (`athena/kernel/`):
 | `store.py` | The state dir (`~/Library/Application Support/athena`, or `ATHENA_STATE_DIR`): atomic JSON writes, appended lines that a torn write can't merge, `flock` locks (most under `locks/`; `ask.lock` and `doctor.lock` at the top of the state dir), and the trash, so nothing is deleted outright. |
 | `ledger.py` | `ledger.jsonl`, the append-only record of every worker, and the state machines read from it: `LIFECYCLE`, `phase`, and the goal's moves (`GOAL_MOVES`). It also keeps a snapshot of the live workers in `run/ledger-live.json` and restores from it. |
 | `bus.py` | `events.jsonl`: any process emits an event, readers follow it by byte offset. It rotates at 4 MiB, and `emit` never raises. |
-| `config.py` | `config.json` in the state dir. Top-level keys (`model`, `effort`, `hq_model`, `hq_rotate_tokens`, `human_merge_repos`, Slack and CI keys, ...) and a `rex` block for the rest (`binary`, `server`, `caps`, `modules`, `dash_port`, `max_workers`, `claude` and `pi`, the two agents' commands, ...). A file that doesn't parse falls back to the last good copy, `run/config.good.json`. |
+| `config.py` | `config.json` in the state dir. Top-level keys (`model`, `effort`, `hq_model`, `hq_rotate_tokens`, `human_merge_repos`, `push_unguarded_repos` (repos where any push goes, see Rules), Slack and CI keys, ...) and a `rex` block for the rest (`binary`, `server`, `caps`, `modules`, `dash_port`, `max_workers`, `claude` and `pi`, the two agents' commands, ...). A file that doesn't parse falls back to the last good copy, `run/config.good.json`. |
 | `backend.py` | The session backend interface: create a session or window, read a screen, type, press a key, close, label, follow events. |
 | `agents.py` | A Claude (or a Pi) in a place, independent of the backend: start it from a launcher, read what state it is in, type to it safely (a Pi: post to its inbox), make it exit, kill it. |
 | `inbox.py` | What athena says to HQ: a message to HQ's cross-session inbox socket, only while it is the running HQ's own; typed through `agents.py` only when that can't be reached. |
@@ -303,6 +303,12 @@ after `&&`, `;` or a newline, in a subshell, under `sh -c` or `eval`; quoted wor
 - a push to `main` or `master`;
 - `gh pr merge --admin`;
 - `rex server stop` without `-S`.
+
+The two push rules don't hold in a repo listed in `push_unguarded_repos` (a top-level key in `config.json`, a list of
+local repo paths, `~` allowed, empty by default), such as the human's own athena fork: any push goes there, `main` and
+force included. The repo is the hook event's `cwd`, or the `git -C <path>` on the line when there is one, resolved to
+its real path; a folder inside a listed repo counts. A `cd` on the line is not followed, and a config that can't be
+read exempts nothing. The other rules hold everywhere.
 
 It guards against mistakes, not against a script: what a script does inside isn't on the line.
 
