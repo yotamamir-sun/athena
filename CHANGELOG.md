@@ -2,6 +2,13 @@
 
 ## 1.0.1
 
+- **Tickets view.** The dashboard's **Tickets** page (`/tickets`, in its header) lists each ticket athena tracks, with a
+  line per PR (draft, open, merged or closed; an open one with Awaiting review's status split, a stacked one saying
+  "waits on #n") and per branch that has no PR yet. A ticket is a Linear id from a worker's `--linear`, a Linear link in an
+  item, a PR title that starts with one (`PLT-1234: ...`, `[PLT-1234] ...`), or a branch or text naming one of a team
+  prefix athena already knows; athena's own workers have none. Selecting a ticket opens the main screen filtered to its
+  items, PR rows and worker row, under a chip that clears it (`/?ticket=PLT-1234`). No Linear or GitHub call: only what
+  athena already records.
 - **Push anything in your own fork.** `push_unguarded_repos` in `config.json` lists local repo paths (empty by
   default) where the git guard lets any push through, `main` and force pushes included, so HQ can push the merged main
   to the human's own athena fork. The repo is the hook's `cwd` or a `git -C <path>` on the line; every other repo keeps

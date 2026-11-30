@@ -68,6 +68,9 @@ The dashboard (`athena dash open`) is your inbox for the whole fleet:
 - **Awaiting review:** pull requests waiting on a teammate's review, each split by where it stands: reviewers, #open-prs, auto-merge, merge queue, approvals, checks.
 - **Done today:** what was settled.
 
+Its **Tickets** page speaks in tickets and pull requests: each Linear ticket with its PRs and where each stands, and its
+branches with no PR yet. Select one to see the main screen filtered to that ticket's items, PRs and worker.
+
 ### Always on
 
 <p align="center">
