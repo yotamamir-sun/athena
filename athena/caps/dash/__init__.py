@@ -12,7 +12,7 @@ import webbrowser
 from athena.cli import UserError
 from athena.kernel import caps, config, lab, store, world, sandbox
 
-SUMMARY = "the dashboard: needs you, ready, in flight, done today"
+SUMMARY = "the dashboard: needs you, ready, working, waiting, done today"
 LIVE_PORT = 2843
 
 

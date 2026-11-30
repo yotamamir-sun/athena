@@ -2,6 +2,11 @@
 
 ## 1.0.1
 
+- **Working and Waiting.** In flight splits in two on the dashboard: **Working** holds only what a live worker runs right
+  now (working, or working in the background), with its latest one-line status; **Waiting** holds the rest, each row saying
+  what it waits on: a teammate's review, the merge queue, "#n merging", a colleague, CI, athena, a decision of yours
+  snoozed until a time, or "a worker, idle", flagged, since HQ usually owes that worker a nudge. An all-idle fleet no longer
+  looks busy. Both headings carry counts. See ARCHITECTURE.md, the dashboard.
 - **Tickets view.** The dashboard's **Tickets** page (`/tickets`, in its header) lists each ticket athena tracks, with a
   line per PR (draft, open, merged or closed; an open one with Awaiting review's status split, a stacked one saying
   "waits on #n") and per branch that has no PR yet. A ticket is a Linear id from a worker's `--linear`, a Linear link in an
