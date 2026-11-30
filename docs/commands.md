@@ -88,10 +88,15 @@ with revive's own launch-script code.
   3); without it, it gets 120s to go quiet, then is skipped. A Claude stuck retrying a refused connection counts as idle: it is
   interrupted, relaunched, and told to carry on. Quiet is asked again just before `/exit`; while nothing was sent, a busy one
   keeps its block and the waiting one closes.
-- **Cut short.** Once `/exit` is sent, what counts is the Claude ending, however long it takes (up to ten minutes more), and a
-  SIGTERM, SIGHUP or ^C waits until the new block is on record. A Claude still running after that leaves the new block on record,
-  waiting. The waiting block also starts the launch script by itself once the old Claude has been gone 30s with no go, so a
-  relaunch that dies midway never leaves a worker with no Claude, which the watch would retire.
+- **No Claude on record.** It goes ahead only when none runs at all: no Claude by its `--name` in `ps`, and its block reporting
+  no program state. A stale pid file with its Claude still running is skipped, so a second Claude never resumes the same
+  conversation.
+- **Cut short.** `/exit` counts as sent only once it is seen to leave the box (or the Claude ends); still in the box after three
+  Enters, it is cleared and the run skips. Once sent, what counts is the Claude ending, however long it takes (up to ten
+  minutes more), and a SIGTERM, SIGHUP or ^C waits until the new block is on record. A Claude still running after that leaves
+  the new block on record, waiting with its keep file (`run/<name>.relaunch-keep`), so it never gives up. A waiting block also
+  starts the launch script by itself once the old Claude has been gone 30s with no go, so a relaunch that dies midway never
+  leaves a worker with no Claude, which the watch would retire.
 - **Records.** Each one's record is read again at its turn, so one retired meanwhile is refused. A name that isn't a worker
   fails alone, and the rest of the run goes on.
 - **HQ.** `run/athena.pid` is written by the launch script and `hq-start.json` by the new Claude's SessionStart hook; the

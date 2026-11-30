@@ -43,13 +43,14 @@ CARRY_ON = ("athena relaunched you on this conversation (the model routing chang
             "relay: carry on where you left off.")
 RELAUNCHED, SKIPPED, FAILED = "relaunched", "skipped", "failed"
 EXIT_LINGER = 600.0  # seconds more a Claude sent /exit gets to end, past EXIT_GRACE
-GO_WAIT = 3000  # half-seconds a new block waits for its go while the old Claude still runs, then gives up: nothing to start for
+GO_WAIT = 3000  # half-seconds a new block not on record waits for its go while the old Claude still runs, then gives up
 SELF_GO = 60  # half-seconds after the old Claude is gone with no go yet (the relaunch died, or gave up waiting) before it starts anyway
-# The new block's program until the go: $1 the go file, $2 the launch script, which it becomes, $3 the old Claude's pid or "". The
-# go is athena's; the old Claude long gone with none is the fallback, so a relaunch cut short never leaves the worker with no Claude.
+# The new block's program until the go: $1 the go file, $2 the launch script, which it becomes, $3 the old Claude's pid or "", $4 the
+# keep file. The go is athena's; the old Claude long gone with none is the fallback, so a relaunch cut short never leaves the worker
+# with no Claude. One put on record before its go (the keep file) never gives up: the worker's record names it.
 WAITER = (f'i=0; g=0; while [ ! -e "$1" ]; do if [ -n "$3" ] && ! kill -0 "$3" 2>/dev/null; then g=$((g+1)); '
-          f'[ "$g" -gt {SELF_GO} ] && break; else i=$((i+1)); [ "$i" -gt {GO_WAIT} ] && exit 1; fi; sleep 0.5; done; '
-          'rm -f "$1"; exec /bin/sh "$2"')
+          f'[ "$g" -gt {SELF_GO} ] && break; else i=$((i+1)); [ "$i" -gt {GO_WAIT} ] && [ ! -e "$4" ] && exit 1; fi; sleep 0.5; '
+          'done; rm -f "$1" "$4"; exec /bin/sh "$2"')
 
 Target = namedtuple("Target", "name kind record")  # kind: plan.Kind
 Outcome = namedtuple("Outcome", "name outcome detail place", defaults=("", None))
@@ -133,11 +134,49 @@ def stuck_on_relay(backend, record) -> bool:
     return any(STUCK.search(row) for row in rows)
 
 
+def _claudes_named(name) -> list:
+    """Pids of any Claude (or Pi) on this Mac started as `--name <name>`, whatever pid file says. ps that can't answer raises."""
+    try:
+        done = subprocess.run([agents._ps_program(), "-axo", "pid=,command="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise agents.Unknown(f"ps did not answer: {type(exc).__name__}")
+    if done.returncode != 0:
+        raise agents.Unknown(f"ps failed ({done.returncode})")
+    found = []
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit() or not (agents._is_claude(parts[1]) or agents._is_pi(parts[1])):
+            continue
+        words = parts[1].split()
+        if any(word == "--name" and following == name for word, following in zip(words, words[1:])):
+            found.append(int(parts[0]))
+    return found
+
+
+def _none_there(backend, record):
+    """None when no Claude of its runs at all, its block's included; else why that isn't sure. With no Claude on record (a pid file
+    gone stale), one may still run there: exiting nothing and closing its block would leave it, and a second would resume its
+    conversation."""
+    named = _claudes_named(record["name"])
+    if named:
+        return f"a Claude named {record['name']} runs at pid {named[0]}, not the one on record"
+    try:
+        reported = backend.program_status(agents.place_of(record))
+    except BackendError as exc:
+        if exc.code != "not_found":
+            raise
+        return None  # its block is gone, and nothing runs in it
+    if reported and reported.get("state"):
+        return f"no Claude of its is on record, yet its block reports {reported['state']}"
+    return None
+
+
 def _quiet(backend, record):
-    """None when it may be exited now; else why not, in a few words."""
+    """None when it may be exited now: a Claude confirmed idle with nothing typed, or none at all, its block's included. Else why
+    not, in a few words. BackendError (agents.Unknown too) when nobody can say."""
     now = agents.state(backend, record)
     if now["state"] is None:
-        return None
+        return _none_there(backend, record)
     if now["state"] not in agents.READY:
         return f"it is {now['state']}" + (f" ({now['msg']})" if now.get("msg") else "")
     if agents.typing(backend, record):
@@ -185,10 +224,57 @@ class Pending(Exception):
     """/exit was sent and its Claude still runs: the new block is left waiting, and starts it once that Claude is gone."""
 
 
+def _gone(name) -> bool:
+    try:
+        return not agents.stat_of(name)
+    except agents.Unknown:
+        return False
+
+
+def _submit_exit(backend, record):
+    """/exit typed and submitted, or Skip with it known not to be. Submitted is seen, not assumed: its Claude ends, or /exit has left
+    its box. Still in the box after three Enters, it is cleared; a screen nobody can read counts as not submitted. Claude's
+    background-work dialog is cancelled, as that exit would stop the work."""
+    name, place = record["name"], agents.place_of(record)
+    if agents.agent_of(record) == "pi":  # no box to type in: its extension quits it once idle
+        agents.post(name, {"kind": "quit"})
+        return
+    if agents.typing(backend, record):
+        raise Skip("its input box holds unsent text")
+    try:
+        backend.type(place, "/exit")
+    except BackendError as exc:
+        raise Skip(f"/exit couldn't be typed: {exc}")
+    time.sleep(0.2)
+    for _ in range(3):
+        try:
+            backend.press(place, "enter")
+        except BackendError:
+            pass
+        time.sleep(0.5)
+        if _gone(name):
+            return
+        try:
+            screen, styled = backend.screen(place), backend.screen(place, styled=True)
+        except BackendError:
+            continue
+        if agents.exit_screen(screen) == "confirm":
+            backend.press(place, "esc")
+            raise Skip("it has background work running")
+        if agents.box_text(styled) != "/exit":
+            return
+    try:
+        if agents.box_text(backend.screen(place, styled=True)) == "/exit":
+            backend.press(place, "ctrl+c")
+    except BackendError:
+        pass
+    raise Skip("/exit was typed but not seen submitted")
+
+
 def _exit(backend, record):
-    """Asked once more just before /exit, as the split took a moment and a turn may have begun. Skip while nothing was sent, or the
-    exit was cancelled (background work). Once /exit is sent, it is what the Claude does that counts, not how fast: its hooks and
-    servers may take a while, and an /exit queued behind a turn runs when the turn ends. Pending when it outlasts EXIT_LINGER."""
+    """Asked once more just before /exit, as the split took a moment and a turn may have begun. Skip while /exit is known not to have
+    gone in. Once it is submitted, it is what the Claude does that counts, not how fast: its hooks and servers may take a while.
+    Pending when it outlasts EXIT_GRACE and EXIT_LINGER."""
     name = record["name"]
     try:
         why = _quiet(backend, record)
@@ -196,20 +282,13 @@ def _exit(backend, record):
         raise Skip(f"its state can't be read: {exc}")
     if why:
         raise Skip(why)
-    try:
-        if agents.graceful_exit(backend, record, grace=EXIT_GRACE, stop_tasks=False):
-            return
-    except agents.BackgroundWork:
-        raise Skip("it has background work running")
-    except BackendError:
-        pass  # /exit may have gone in: wait on the Claude itself
-    deadline = time.monotonic() + EXIT_LINGER
+    if _gone(name):  # confirmed none at all, its block's included: nothing to exit
+        return
+    _submit_exit(backend, record)
+    deadline = time.monotonic() + EXIT_GRACE + EXIT_LINGER
     while time.monotonic() < deadline:
-        try:
-            if not agents.stat_of(name):
-                return
-        except agents.Unknown:
-            pass
+        if _gone(name):
+            return
         time.sleep(1)
     raise Pending(f"its Claude still runs {int(EXIT_GRACE + EXIT_LINGER)}s after /exit")
 
@@ -235,6 +314,10 @@ def go_file(name):
     return store.path("run", f"{name}.relaunch-go")
 
 
+def keep_file(name):
+    return store.path("run", f"{name}.relaunch-keep")
+
+
 def _go(name):
     """The old Claude is gone and its pid off record: the waiting block may start the new one."""
     store.write_text(go_file(name), f"{time.time()}\n")
@@ -248,12 +331,13 @@ def _open(backend, target, path):
     old = agents.place_of(record)
     cwd = record.get("path") or record.get("cwd") or os.path.dirname(str(path))
     go_file(target.name).unlink(missing_ok=True)
+    keep_file(target.name).unlink(missing_ok=True)
     try:
         running = agents.stat_of(target.name)
     except agents.Unknown:
         running = None
     old_pid = str(agents.read_pid(target.name) or "") if running else ""
-    argv = ["/bin/sh", "-c", WAITER, "athena-relaunch", str(go_file(target.name)), str(path), old_pid]
+    argv = ["/bin/sh", "-c", WAITER, "athena-relaunch", str(go_file(target.name)), str(path), old_pid, str(keep_file(target.name))]
     try:
         new = backend.split(old, cwd, argv, target.name)
         return new._replace(window=new.window or old.window)
@@ -366,8 +450,9 @@ def relaunch(ctx, target, if_idle=False) -> Outcome:
                 except Skip:
                     _close(backend, place)  # nothing was sent, or its exit was cancelled: its Claude stays where it is
                     raise
-                except Pending as exc:
-                    _record(target, place, session)  # its waiter starts it once the old one is gone: on record already
+                except Pending as exc:  # /exit went in: its waiter starts it once the old one is gone, and is on record already
+                    store.write_text(keep_file(target.name), f"{time.time()}\n")
+                    _record(target, place, session)
                     raise Fail(f"{exc}; its new block {place.block} is on record and starts it once that Claude is gone")
                 agents.pid_file(target.name).unlink(missing_ok=True)  # only the new Claude's pid is ever read
                 _go(target.name)

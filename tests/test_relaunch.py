@@ -50,8 +50,10 @@ class RelaunchCase(Case):
     # --- processes, as ps tells them ---
 
     def ps(self):
-        stub = self.stubs / "ps-running"
-        stub.write_text("#!/bin/sh\n" + "".join(f'echo "{pid} S claude --name {n} --model opus"\n' for n, pid in self.pids.items()))
+        stub = self.stubs / "ps-running"  # `-o pid=,stat=,command=` for agents, `-axo pid=,command=` for a look at every process
+        every = "".join(f'echo "{pid} claude --name {n} --model opus"; ' for n, pid in self.pids.items())
+        listed = "".join(f'echo "{pid} S claude --name {n} --model opus"; ' for n, pid in self.pids.items())
+        stub.write_text(f'#!/bin/sh\ncase "$*" in *-axo*) {every}: ;; *) {listed}: ;; esac\n')
         stub.chmod(0o755)
         self.env_set("ATHENA_PS", str(stub))
 
@@ -180,7 +182,8 @@ class WorkerTests(RelaunchCase):
         (label, argv, new_block), = self.launched
         self.assertEqual(label, "w1")
         self.assertEqual(argv[:3], ["/bin/sh", "-c", self.relaunch.WAITER])
-        self.assertEqual(argv[-3:], [str(self.relaunch.go_file("w1")), str(store.path("run", "w1.sh")), str(old_pid)],
+        self.assertEqual(argv[-4:], [str(self.relaunch.go_file("w1")), str(store.path("run", "w1.sh")), str(old_pid),
+                                     str(self.relaunch.keep_file("w1"))],
                          "the new block waits for its go (or the old Claude long gone), then becomes the launch script")
         worker = ledger.get("w1")
         self.assertEqual((worker["space"], worker["window"], worker["block"]), (old.space, old.window, new_block),
@@ -293,7 +296,62 @@ class WorkerTests(RelaunchCase):
         self.assertIn(old.block, self.blocks(old.space), "the old Claude's block is left to it")
         self.assertEqual(self.launched, [])
         self.assertFalse(self.relaunch.go_file("w1").exists(), "no go was given: the waiter's own fallback starts it")
+        self.assertTrue(self.relaunch.keep_file("w1").exists(), "on record, so its waiter never gives up")
         self.assertEqual(agents.read_pid("w1"), self.pids["w1"], "the running Claude's pid stays on record")
+
+    def test_an_exit_never_seen_submitted_is_cleared_and_nothing_goes_on_record(self):
+        self.fleet()
+        old = self.places["w1"]
+        before = self.layout()
+        self.refuse_exit = True
+        typed = self.backend.type
+
+        def stays_in_box(place, text):
+            typed(place, text)
+            if text == "/exit":
+                self.show(place.block, "idle", "❯ /exit\n")
+        with mock.patch.object(self.backend, "type", stays_in_box), mock.patch.object(self.relaunch, "EXIT_LINGER", 1):
+            code, out = self.run_cli("w1")
+        self.assertEqual(code, 3)
+        self.assertRegex(out, r"w1\s+skipped\s+/exit was typed but not seen submitted")
+        self.assertIn([old.block, "ctrl+c"], fake._load()["pressed"], "the unsent /exit is cleared")
+        self.assertEqual(self.layout(), before, "the waiting block closed")
+        self.assertEqual(ledger.get("w1")["block"], old.block, "nothing on record changed")
+        self.assertFalse(self.relaunch.keep_file("w1").exists())
+
+    def test_a_stale_pid_file_with_its_claude_still_running_is_left_alone(self):
+        self.fleet()
+        agents.pid_file("w1").write_text("999")  # the pid on record isn't its Claude; the Claude still runs as pid self.pids["w1"]
+        code, out = self.run_cli("w1", "--if-idle")
+        self.assertEqual(code, 3)
+        self.assertRegex(out, rf"w1\s+skipped\s+a Claude named w1 runs at pid {self.pids['w1']}, not the one on record")
+        self.assertEqual(fake._load()["typed"], [])
+        self.assertEqual(ledger.get("w1")["block"], self.places["w1"].block)
+
+    def test_no_claude_on_record_but_its_block_still_reports_one_is_left_alone(self):
+        self.fleet()
+        del self.pids["w1"]
+        self.ps()  # ps sees none; its block still says idle
+        code, out = self.run_cli("w1", "--if-idle")
+        self.assertEqual(code, 3)
+        self.assertRegex(out, r"w1\s+skipped\s+no Claude of its is on record, yet its block reports idle")
+        self.assertEqual(self.launched, [])
+
+    def test_a_worker_with_no_claude_at_all_is_started_on_its_conversation_with_nothing_exited(self):
+        self.fleet()
+        old = self.places["w1"]
+        del self.pids["w1"]
+        self.ps()
+        data = fake._load()
+        data["spaces"][old.space]["blocks"][old.block].update(status=None, screen="$ \n")
+        fake._save(data)
+        code, out = self.run_cli("w1", "--if-idle")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn([old.block, "/exit"], fake._load()["typed"], "nothing to exit")
+        (label, argv, new_block), = self.launched
+        self.assertEqual(argv[-2], "", "no old Claude for the waiter to watch")
+        self.assertEqual(ledger.get("w1")["block"], new_block)
+        self.assertNotIn(old.block, self.blocks(old.space))
 
     def test_the_waiter_starts_the_script_on_its_go_or_once_the_old_claude_is_long_gone(self):
         go, path, ran = self.tmp / "go file", self.tmp / "the launch.sh", self.tmp / "ran"
@@ -306,12 +364,18 @@ class WorkerTests(RelaunchCase):
         ended = subprocess.Popen(["/bin/sh", str(empty)])
         ended.wait()
 
-        def wait(old_pid):
-            return subprocess.run(["/bin/sh", str(waiter), str(go), str(path), old_pid], timeout=10).returncode
+        keep = self.tmp / "keep file"
+
+        def wait(old_pid, timeout=10):
+            return subprocess.run(["/bin/sh", str(waiter), str(go), str(path), old_pid, str(keep)], timeout=timeout).returncode
         self.assertEqual(wait(str(os.getpid())), 1, "the old Claude still runs and no go came: it gives up")
+        keep.write_text("on record\n")
+        with self.assertRaises(subprocess.TimeoutExpired, msg="on record: it never gives up"):
+            wait(str(os.getpid()), timeout=4)
         self.assertFalse(ran.exists())
         self.assertEqual(wait(str(ended.pid)), 0, "the old Claude is long gone and no go came: it starts anyway")
         self.assertEqual(ran.read_text(), "started\n")
+        self.assertFalse(keep.exists(), "used up as it starts")
         ran.unlink()
         go.write_text("go\n")
         self.assertEqual(wait(""), 0)
