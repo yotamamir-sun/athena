@@ -246,9 +246,9 @@ class Server:
             raise HTTPError(422, "don't ask again goes with an answer to a decision")
         if headed and (not acts.head or head != acts.head):
             raise HTTPError(409, "the PR moved on: look again")
-        pill = v.pills.get(item)
-        if pill is not None and option == "dismiss":
-            self.dismiss(pill, now)
+        row = v.awaiting_prs.get(item)
+        if row is not None and option == "dismiss":
+            self.dismiss(row, now)
             return 0
 
         def queue_it(cur, top):
@@ -284,9 +284,10 @@ class Server:
             edit(prs)
             state.write_private(path, (json.dumps({"prs": prs}, indent=2, sort_keys=True) + "\n").encode())
 
-    def dismiss(self, p, now):
-        """Off the Awaiting review row as it is now, until its head or review state changes. Never told to athena."""
-        self._edit_dismissed(lambda prs: prs.__setitem__(p.key, {"head": p.head, "review": p.label, "ts": now}), now)
+    def dismiss(self, row, now):
+        """Off Awaiting review as it is now, until its head or review state changes. Never told to athena."""
+        key = state.pr_key(row.raw_pr.url)
+        self._edit_dismissed(lambda prs: prs.__setitem__(key, {"head": row.raw_pr.head, "review": row.label, "ts": now}), now)
 
     def undismiss(self, key):
         def edit(prs):
@@ -383,7 +384,7 @@ class Server:
             fv.previews = [Preview(name=n.rstrip("/"), url=f"/preview/{a.id}/{n}") for n in a.previews]
         if a.pr:
             fv.pr = view.PRView(url="https://github.com/" + a.pr.replace("#", "/pull/", 1), text=a.pr)
-        rows = {it.id: it for group in (v.needs_you, v.ready, v.in_progress, v.done) for it in group}
+        rows = {it.id: it for group in (v.needs_you, v.ready, v.awaiting, v.in_progress, v.done) for it in group}
         for w in a.workers:
             row = rows.get("w-" + w)
             row = view.Item(name=w, label="not live") if row is None else view.Item(**{**row.__dict__})
@@ -517,7 +518,7 @@ SESSION_KIND = {"hq": "the chief of staff", "orphan": "left behind", "other": "n
 
 def _athena_rows(v, snap, now):
     """athena's additions, kept by the human: each worker row names its Rex session (as `athena status` does), its Rex sessions
-    are listed, and a note says while Claude's account differs. After the build, so a pill and a dismissal keep the plain label."""
+    are listed, and a note says while Claude's account differs. After the build, so a dismissal keeps the plain label."""
     from athena.kernel import caps
     for group in (v.needs_you, v.in_progress, v.done):
         for it in group:

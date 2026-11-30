@@ -398,12 +398,14 @@ human does on it: `actions.jsonl`, `needs-you.json` (Done, Snooze, Reopen) and `
 - **Needs you:** decisions, with HQ's recommendation and a one-click answer (a decision with no recommendation shows its
   options, at most two, on its row); workers blocked at a permission prompt; PRs whose next move is the human's. A PR the
   human still has to send (no reviewer requested; approved in a repo athena merges) offers **Review + post** (`review-post`:
-  HQ requests the repo's reviewer team and posts it in #open-prs) and **Auto-merge** (`auto-merge`, at the head the page
+  HQ requests the repo's reviewer team and posts it in #open-prs; **Request reviewers**, `request-review`, with no post,
+  where no `open_prs_channel` is set) and **Auto-merge** (`auto-merge`, at the head the page
   showed: HQ marks it ready and turns on auto-merge). Either may be clicked first, and the other stays: Review + post until
   the PR is in `open-prs-posted.json` or has a reviewer requested, Auto-merge until GitHub shows it on, on the PR's Awaiting
-  review pill too.
+  review row too.
 - **Ready for you:** results and reports to read.
-- **Awaiting review:** PRs waiting on a teammate.
+- **Awaiting review:** PRs waiting on a teammate, a row each with its status split (reviewers, posted, auto-merge,
+  merge queue, approvals, checks); a stacked PR says which open PR it waits on.
 - **In flight:** every worker and what it is doing.
 - **Done today:** what settled in the last 24 hours.
 

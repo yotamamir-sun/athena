@@ -262,6 +262,31 @@ class Follow(Case):
         self.assertEqual(told, [("stack o/r#41: OPEN base=main MERGEABLE -> MERGED base=main MERGEABLE", "wake")])
         self.assertEqual(watch.allow_line(told[0][0]), "stack #41: MERGED")
 
+    def test_a_repo_holds_several_stacks(self):
+        """Two stacks in one repo, ours beside a colleague's: registering the second keeps the first. A stack.json written when a
+        repo held one chain reads as before; a chain sharing a PR with the new one is replaced; clear with a PR drops its chain."""
+        from athena.caps import follow, prs
+        from athena.cli import UserError
+        store.write_json(store.path("stack.json"), {"stacks": [{"repo": "o/r", "prs": [11224, 11885, 11941]}]})  # the old one-chain file
+        self.assertEqual(prs.stacks(), [{"repo": "o/r", "prs": [11224, 11885, 11941]}])
+        prs.set_stack("o/r", ["11861", "11860", "11982"])
+        prs.set_stack("o/q", [7])
+        self.assertEqual(prs.stacks(), [{"repo": "o/r", "prs": [11224, 11885, 11941]}, {"repo": "o/r", "prs": [11861, 11860, 11982]},
+                                        {"repo": "o/q", "prs": [7]}])
+        self.assertEqual(sorted(follow._stack_keys(prs)), [("o/q", 7), ("o/r", 11224), ("o/r", 11860), ("o/r", 11861), ("o/r", 11885),
+                                                           ("o/r", 11941), ("o/r", 11982)], "watch follows both chains")
+        prs.set_stack("O/R", [11861, 11860])  # the chain it shares a PR with is replaced, in any case of the repo
+        self.assertEqual(prs.stacks(), [{"repo": "o/r", "prs": [11224, 11885, 11941]}, {"repo": "o/q", "prs": [7]},
+                                        {"repo": "O/R", "prs": [11861, 11860]}])
+        with self.assertRaises(UserError):
+            prs._stack(argparse.Namespace(action="set", repo="o/r", prs=["#12"]))
+        prs._stack(argparse.Namespace(action="clear", repo="o/r", prs=["11885"]))
+        self.assertEqual(prs.stacks(), [{"repo": "o/q", "prs": [7]}, {"repo": "O/R", "prs": [11861, 11860]}], "clear with a PR")
+        prs._stack(argparse.Namespace(action="clear", repo="o/r", prs=[]))
+        self.assertEqual(prs.stacks(), [{"repo": "o/q", "prs": [7]}], "clear with none: every chain of the repo")
+        prs.set_stack("o/q", [])
+        self.assertEqual(prs.stacks(), [], "set with none clears, as before")
+
     def test_a_retargeted_base_is_routine_and_a_new_conflict_wakes(self):
         from athena.caps import prs
         prs.set_stack("o/r", [41])
@@ -657,7 +682,7 @@ class DashButtons(Case):
         self.assertEqual(self.post({"item": "w-w1", "option": "go"})[0], 422, "no button the row does not show")
 
     def row_buttons(self, item="pr:o/r#41") -> str:
-        """The data-option of each button the page shows for item, in order: its row's, or its pill's on the Awaiting review row."""
+        """The data-option of each button the page shows for item's row, in order, in whichever group it is."""
         import re
         page = self.main_html()
         found = re.search(r'<div class="acts[^"]*" data-item="' + re.escape(item) + r'"[^>]*>(.*?)</div>', page, re.S)
@@ -696,14 +721,16 @@ class DashButtons(Case):
 
     def test_once_posted_auto_merge_stays_and_review_post_goes(self):
         """HQ did Review + post: the PR is in open-prs-posted.json, or a reviewer is requested, so it awaits a teammate's review on the
-        Awaiting review row. Its pill there keeps Auto-merge (with the head) and offers no Review + post."""
+        Awaiting review row. Its row there keeps Auto-merge (with the head) and offers no Review + post."""
         self.worker_with_pr(review="REVIEW_REQUIRED")
         store.write_json(store.path("open-prs-posted.json"), {"o/r#41": f"{time.time():.6f}"})
         self.assertEqual(self.row_buttons(), "recheck auto-merge dismiss", "posted in #open-prs")
-        self.assertIn('class="pill automerge" data-option="auto-merge" data-head="abcdef1234567"', self.main_html())
+        self.assertIn('data-option="auto-merge" data-head="abcdef1234567" aria-label="Auto-merge"',
+                      self.main_html().partition('<section class="group awaiting"')[2].partition("</section>")[0])
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 202)
         self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "auto-merge", "head": "abcdef1234567"})
-        self.assertEqual(self.row_buttons(), "recheck dismiss", "auto-merge sent from the pill")
+        self.assertEqual(self.row_buttons(), "recheck dismiss", "auto-merge sent from the row")
+        self.assertIn('<span class="sent">auto-merge sent</span>', self.main_html())
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "recheck"})[0], 202, "and its Re-check is still taken")
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422, "already posted")
 
@@ -733,7 +760,22 @@ class DashButtons(Case):
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 422)
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 202, "Review + post is the human's to send anywhere")
 
-    def test_the_replaced_buttons_are_not_offered_and_their_entries_still_read(self):
+    def test_request_reviewers_where_no_channel_is_set(self):
+        """The send button says what is enabled: with no open_prs_channel it is Request reviewers (request-review), never a post."""
+        self.write_config(human_merge_repos=["kept"])
+        self.worker_with_pr(review="REVIEW_REQUIRED")
+        self.assertEqual(self.row_buttons(), "request-review auto-merge")
+        page = self.main_html()
+        self.assertIn('data-option="request-review" aria-label="Request reviewers" data-tip="Request its reviewer team"', page)
+        self.assertNotIn("Review &#43; post", page)
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422, "no post promised without a channel")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 202)
+        self.assertEqual(self.entry()["option"], {"id": "request-review", "label": "Request reviewers", "do": "reply"})
+        self.assertEqual(self.row_buttons(), "auto-merge", "Request reviewers sent: Auto-merge stays")
+        self.assertIn("review request sent", self.main_html())
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 422, "one at a time")
+
+    def test_with_a_channel_request_reviewers_is_not_offered_and_old_entries_still_read(self):
         self.worker_with_pr(review="REVIEW_REQUIRED")
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 422)
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "post-open-prs"})[0], 422)
@@ -742,10 +784,10 @@ class DashButtons(Case):
         # Entries filed before the change still read as what they were, and still show as sent on the row.
         items.answer("pr:o/r#41", now=time.time() - 60, hides=False, option="request-review")
         self.assertIn("review request sent", self.main_html())
-        self.assertEqual(self.row_buttons(), "", "one at a time beside an old answer")
+        self.assertEqual(self.row_buttons(), "auto-merge", "its reviewers are asked: Review + post waits, Auto-merge stays")
         items.answer("pr:o/r#99", now=time.time() - 60, hides=False, option="post-open-prs")
         got = {e["pr"]: e["option"] for e in items.queue()}
-        self.assertEqual(got, {"o/r#41": {"id": "request-review", "label": "Request review", "do": "reply"},
+        self.assertEqual(got, {"o/r#41": {"id": "request-review", "label": "Request reviewers", "do": "reply"},
                                "o/r#99": {"id": "post-open-prs", "label": "Post to #open-prs", "do": "reply"}})
 
     def test_an_auto_merge_without_a_head_reads_as_nothing_to_do(self):
@@ -782,12 +824,19 @@ class DashButtons(Case):
         self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "recheck"})
         self.assertEqual(self.entry()["option"]["label"], "Re-check and fix")
 
-    def test_recheck_on_an_awaiting_review_pill(self):
-        self.worker_with_pr(review="REVIEW_REQUIRED", requested=["sam"])
+    def test_recheck_on_an_awaiting_review_row(self):
+        self.worker_with_pr(review="REVIEW_REQUIRED", requested=["sam"], autoMergeRequest={"enabledAt": "2026-11-30T10:00:00Z"},
+                            latestReviews=[{"author": {"login": "kim"}, "state": "APPROVED"}], createdAt="2026-11-28T10:00:00Z")
         page = self.main_html()
         self.assertIn("Awaiting review", page)
+        # Its status split, from gh's own fields as the watch reduces them.
+        split = page[page.find('<ul class="split"'):]
+        for part in ('<li class="ok"><svg class="pi" aria-hidden="true"><use href="#i-check"/></svg>reviewers sam</li>',
+                     '<use href="#i-check"/></svg>auto-merge on</li>', '<use href="#i-clock"/></svg>not in merge queue</li>',
+                     '<use href="#i-check"/></svg>1 approval</li>', '<use href="#i-check"/></svg>checks green</li>'):
+            self.assertIn(part, split)
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "recheck"})[0], 202)
-        self.assertIn('class="apr rechecking"', self.main_html())
+        self.assertIn('<span class="sent">re-check sent</span>', self.main_html())
 
     def test_merge_is_a_go_at_the_head_the_page_showed(self):
         self.worker_with_pr(review="APPROVED")

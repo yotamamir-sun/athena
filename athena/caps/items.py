@@ -539,17 +539,18 @@ def _fold(lines) -> dict:
 
 UNDO_DEFAULT = "undo-default"
 STUCK_AFTER = 600
-# A PR row's buttons. request-review and post-open-prs are no longer offered (Review + post replaced the two): kept so an answer
-# queued before then still reads as what it was.
+# A PR row's buttons. request-review is Review + post where no #open-prs channel is set. post-open-prs is no longer offered
+# (Review + post replaced it): kept so an answer queued before then still reads as what it was.
 PR_OPTIONS = {"recheck": {"id": "recheck", "label": "Re-check and fix", "do": "reply"},
               "review-post": {"id": "review-post", "label": "Review + post", "do": "reply"},
               "auto-merge": {"id": "auto-merge", "label": "Auto-merge", "do": "reply"},
               "go": {"id": "go", "label": "Merge", "do": "reply"},
-              "request-review": {"id": "request-review", "label": "Request review", "do": "reply"},
+              "request-review": {"id": "request-review", "label": "Request reviewers", "do": "reply"},
               "post-open-prs": {"id": "post-open-prs", "label": "Post to #open-prs", "do": "reply"}}
 SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
              "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
-HOLDS = {"go", "request-review", "post-open-prs"}  # one at a time, as the dash's view.clashes; the rest wait only on themselves
+SAME = {"request-review": "review-post"}  # both request the reviewers, as the dash's view.SAME
+HOLDS = {"go", "post-open-prs"}  # one at a time, as the dash's view.clashes; the rest wait only on themselves
 HEADED = {"go": "go-without-head", "auto-merge": "auto-merge-without-head"}  # answers bound to a PR head; without one, nothing to do
 _PILL = re.compile(r"^pr:([a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100})#([1-9][0-9]{0,9})$")
 _HEAD = re.compile(r"^[0-9a-f]{7,40}$")
@@ -574,7 +575,7 @@ def answer(item_id, now=None, hides=True, **fields) -> dict:
 
 
 def _clashes(a, b) -> bool:
-    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a in HOLDS or b in HOLDS)
+    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (SAME.get(a, a) == SAME.get(b, b) or a in HOLDS or b in HOLDS)
 
 
 def undo(seq, now=None) -> bool:

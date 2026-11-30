@@ -10,8 +10,18 @@
   merges) shows **Review + post** (`review-post`: HQ requests the repo's reviewer team and posts it in #open-prs, always
   together) and **Auto-merge** (`auto-merge`, at the head the page showed: HQ marks it ready and turns on auto-merge) on
   its row. Either can go first and the other stays: Review + post until the PR is posted or has a reviewer requested,
-  Auto-merge until GitHub shows it on, on its Awaiting review pill too. Request review and Post to #open-prs are gone
-  from the page; their queued entries still read. A decision with no rec shows its options (at most two) on its row.
+  Auto-merge until GitHub shows it on, on its Awaiting review row too. Where no `open_prs_channel` is set, the button is
+  **Request reviewers** (`request-review`) instead, and promises no post. Post to #open-prs is gone from the page; its
+  queued entries still read. A decision with no rec shows its options (at most two) on its row.
+- **Awaiting review as rows.** Each PR waiting on a teammate's review has its own full row under Awaiting review, laid
+  out as In flight's (name, title, worker or item, ticket, age, Re-check and Dismiss), instead of a pill. No more "+n"
+  stacks: a PR stacked on another open one says "waits on #n" on its own row. Under its label line each row splits where
+  the PR stands: reviewers requested, posted in #open-prs, auto-merge, merge queue, approvals and changes requested,
+  checks.
+- **Several stacks per repo.** `athena stack set` replaces only the chains that share a PR with the new one, so a repo
+  holds as many chains as it has stacks; `athena stack clear <repo> <pr>` drops just the chain holding that PR. A
+  `stack.json` with one chain per repo reads as before. A PR whose registered prerequisite is still open is never in
+  Needs you: it shows in In flight, saying "waits on #n".
 - **Rex.app.** Rex renamed its app to Rex.app; athena finds it again (falls back to Rex Beta.app).
 - **Retire after a squash merge.** `athena retire <w>` no longer needs `--force` for a worker whose PR was squash-merged:
   when its branch reads as unpushed, retire asks `gh` for the branch's PR, and a PR merged into the default branch at the

@@ -1,6 +1,5 @@
 """The snapshot sorted into the page's groups, as the old athena dash built them (its dash/view.go, awaiting.go and items.go):
 Needs you, Ready for you, Awaiting review, In flight, Done today. Pure over the snapshot and the time."""
-import functools
 import html
 import re
 import time
@@ -24,14 +23,14 @@ AWAY_AFTER = 2 * 3600
 HEALTH_STALE = 180
 DONE_TODAY = 24 * 3600
 NEEDS_SHOWN = 7
-SHORT_MAX = 48
 REPORT_ITEM_MAX = 80
 PILL_ITEM = "pr:"
-# A PR's button answers. request-review and post-open-prs are no longer offered: kept so an answer queued before Review + post
-# replaced them still shows as sent.
+# A PR's button answers. post-open-prs is no longer offered: kept so an answer queued before Review + post replaced it still shows
+# as sent. request-review is Review + post's place where no #open-prs channel is set.
 SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
              "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
-HOLDS = {"go", "request-review", "post-open-prs"}  # one at a time: while one is queued, no other button answer for the PR
+SAME = {"request-review": "review-post"}  # both request the reviewers: one queued, the other waits too
+HOLDS = {"go", "post-open-prs"}  # one at a time: while one is queued, no other button answer for the PR
 DOCTOR_FIX = "Install its service to run it every minute: athena services install. To check once now: athena doctor --fix."
 
 
@@ -57,6 +56,7 @@ class Actions:
     open_pr: str = ""
     num: str = ""
     review_post: bool = False  # Review + post: athena requests the repo's reviewer team and posts it in #open-prs
+    request_review: bool = False  # Request reviewers: the same with no #open-prs channel set, so no post
     auto_merge: bool = False  # Auto-merge: athena marks it ready and turns on auto-merge at head
     options_on_row: bool = False  # a decision with no rec: its few options are its row's one-click calls
 
@@ -69,7 +69,7 @@ class Actions:
     def on_row(self) -> bool:
         return bool(self.row_options() or self.take_rec or self.done or self.snooze or self.undo or self.open or
                     (not self.open and (self.discuss or self.reply)) or self.dismiss or self.recheck or self.review_post or
-                    self.auto_merge or self.go or self.open_pr)
+                    self.request_review or self.auto_merge or self.go or self.open_pr)
 
     def allows(self, option="", text="", discuss=False) -> bool:
         if discuss:
@@ -79,7 +79,7 @@ class Actions:
         if option != "dismiss" and any(o.id == option for o in self.options):
             return True  # an item's own option, even one named as a PR's button is (a send decision's Review + post, Auto-merge)
         special = {"dismiss": self.dismiss, "recheck": self.recheck, "go": self.go, UNDO_DEFAULT: bool(self.undo),
-                   "review-post": self.review_post, "auto-merge": self.auto_merge}
+                   "review-post": self.review_post, "request-review": self.request_review, "auto-merge": self.auto_merge}
         return special.get(option, False)
 
 
@@ -90,6 +90,13 @@ class PRView:
     checks: str = ""
     review: str = ""
     stale_since: float = 0.0
+
+
+@dataclass
+class Part:
+    """One part of an Awaiting review row's status split: ok (done), wait (not yet) or bad (holds the PR back)."""
+    state: str = ""
+    text: str = ""
 
 
 @dataclass
@@ -123,6 +130,8 @@ class Item:
     moved: bool = False
     rank: int = 0
     posted: bool = False
+    waits_on: str = ""  # "#n": the open PR this one is stacked on
+    split: List[Part] = field(default_factory=list)  # an Awaiting review row's: where it stands in sending and merging
 
     def lead(self) -> str:
         return self.title if not self.href and self.title else self.name
@@ -144,26 +153,6 @@ class Item:
 
 
 @dataclass
-class Pill:
-    id: str = ""
-    key: str = ""
-    url: str = ""
-    title: str = ""
-    short: str = ""
-    num: str = ""
-    label: str = ""
-    posted: bool = False
-    waits_on: str = ""
-    rechecking: bool = False
-    actions: Optional[Actions] = None
-    behind: List["Pill"] = field(default_factory=list)
-    head: str = ""
-
-    def search(self) -> str:
-        return " ".join([self.title, self.num, self.key]).lower()
-
-
-@dataclass
 class HealthView:
     state: str = "unknown"  # ok, bad, unknown
     text: str = ""
@@ -174,8 +163,7 @@ class HealthView:
 class View:
     title: str = "athena"
     health: HealthView = field(default_factory=HealthView)
-    awaiting: List[Pill] = field(default_factory=list)
-    awaiting_count: int = 0
+    awaiting: List[Item] = field(default_factory=list)
     needs_you: List[Item] = field(default_factory=list)
     ready: List[Item] = field(default_factory=list)
     in_progress: List[Item] = field(default_factory=list)
@@ -185,9 +173,10 @@ class View:
     notices: List[str] = field(default_factory=list)
 
     actionable: Dict[str, Actions] = field(default_factory=dict)
-    pills: Dict[str, Pill] = field(default_factory=dict)
+    awaiting_prs: Dict[str, Item] = field(default_factory=dict)  # each Awaiting review row by its actions' item, pr:<key>
     awaiting_rows: List[Item] = field(default_factory=list)
     posted: Optional[Dict[str, float]] = None
+    open_prs: bool = False  # config open_prs_channel is set: sending a PR posts it there too
 
 
 def unix_local(ts: float) -> datetime:
@@ -197,6 +186,7 @@ def unix_local(ts: float) -> datetime:
 def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
     """Sort the snapshot into the page's groups. now is in Unix seconds."""
     v = View(notices=list(s.notices))
+    v.open_prs = bool(s.open_prs_channel)
     if s.open_prs_channel and s.posted is not None:
         v.posted = s.posted
     linear_workspace = linear_workspace or s.linear_workspace
@@ -286,8 +276,7 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
             it.detail = "by " + r.author
         v.needs_you.append(it)
     v.done += retired
-    stack_awaiting(v, s.stacks, s.dismissed, rechecks(s.actions), now)
-    v.awaiting_count = len(v.pills)
+    place_awaiting(v, s, rechecks(s.actions), now)
     place_items(v, s, now)
     mark_sent(v, s.actions, now)
     for it in v.needs_you:
@@ -299,8 +288,8 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
     v.health = health_view(s.health, now)
     v.title = f"({len(v.needs_you)}) athena" if v.needs_you else "athena"
     v.actionable = {}
-    for key, p in v.pills.items():
-        v.actionable[key] = p.actions
+    for key, it in v.awaiting_prs.items():
+        v.actionable[key] = it.actions
     for group in (v.needs_you, v.ready, v.in_progress, v.done):
         for it in group:
             if it.actions is not None:
@@ -349,7 +338,7 @@ def place_items(v: View, s: Snapshot, now: float):
     queued = waiting(s.actions)
     auto = {a.item: a for a in s.actions if a.auto and a.status == "queued"}
     rows = {}
-    for group in (v.needs_you, v.in_progress, v.done):
+    for group in (v.needs_you, v.awaiting, v.in_progress, v.done):
         for it in group:
             rows[it.id] = it
     merged = merged_prs(s)
@@ -484,7 +473,7 @@ def place_move(v: View, it: Item, m):
         return
     if m.needs:
         if key:
-            it.actions = pr_actions(it, m)
+            it.actions = pr_actions(it, m, v.open_prs)
         v.needs_you.append(it)
     else:
         v.in_progress.append(it)
@@ -495,12 +484,12 @@ def can_auto_merge(p, m) -> bool:
     return m is not None and m.athena_merges and not p.auto_merge and p.head != ""
 
 
-def pr_actions(it: Item, m) -> Actions:
+def pr_actions(it: Item, m, open_prs: bool) -> Actions:
     """A Needs you PR row's buttons, by why it needs the human."""
     key = pr_key(it.raw_pr.url)
     a = Actions(item=PILL_ITEM + key, discuss=True, for_pr=True)
     if m.kind == "unrequested":  # the human sends it: Review + post, Auto-merge, or both, in either order
-        a.review_post = True
+        a.review_post, a.request_review = open_prs, not open_prs  # it promises a post only where there is a channel to post in
         a.auto_merge, a.head = can_auto_merge(it.raw_pr, m), it.raw_pr.head
     elif m.kind == "failing":
         a.recheck = True
@@ -518,15 +507,15 @@ def pr_actions(it: Item, m) -> Actions:
 def clashes(a: str, b: str) -> bool:
     """Whether a PR's button answer b waits while a is queued for it. Review + post, Auto-merge and Re-check each wait only on
     themselves, so a click on one leaves the others offered; a Merge go (or an answer from before Review + post) holds them all."""
-    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a in HOLDS or b in HOLDS)
+    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (SAME.get(a, a) == SAME.get(b, b) or a in HOLDS or b in HOLDS)
 
 
-BUTTONS = {"review-post": "review_post", "auto-merge": "auto_merge", "recheck": "recheck", "go": "go"}
+BUTTONS = {"review-post": "review_post", "request-review": "request_review", "auto-merge": "auto_merge", "recheck": "recheck", "go": "go"}
 
 
 def mark_sent(v: View, actions, now: float):
     """A PR row whose button answer athena has queued says so, and offers that answer, and any that waits on it, again only once done,
-    undone or stuck. A PR's pill on the Awaiting review row keeps its Auto-merge until one is queued."""
+    undone or stuck. An Awaiting review row keeps its Auto-merge until one is queued, and its Re-check until a re-check is."""
     sent = {}
     for a in actions:
         if a.status == "queued" and now - a.ts < STUCK_AFTER and SENT_TEXT.get(a.option):
@@ -538,10 +527,13 @@ def mark_sent(v: View, actions, now: float):
             for option, attr in BUTTONS.items():
                 if any(clashes(q, option) for q in sent[a.item]):
                     setattr(a, attr, False)
-    for p in v.pills.values():
+    for it in v.awaiting:
+        queued = sent.get(it.actions.item, [])
         for option, attr in (("auto-merge", "auto_merge"), ("recheck", "recheck")):
-            if getattr(p.actions, attr) and any(clashes(q, option) and q != "recheck" for q in sent.get(p.actions.item, [])):
-                setattr(p.actions, attr, False)  # a queued re-check shows as re-checking… instead (stack_awaiting)
+            if getattr(it.actions, attr) and any(clashes(q, option) and q != "recheck" for q in queued):
+                setattr(it.actions, attr, False)  # a queued re-check says so already (place_awaiting)
+        if "auto-merge" in queued:
+            it.sent = ", ".join(t for t in (it.sent, SENT_TEXT["auto-merge"]) if t)
 
 
 def place_live(v: View, it: Item, w, hook: Hook, state: str, pr):
@@ -702,119 +694,123 @@ def inline(s: str, own: str = "") -> str:
     return "".join(b).rstrip(" :;,-–—")
 
 
-def stack_awaiting(v: View, stacks, dismissed, queued, now: float):
-    """The Awaiting review row: a pill per PR waiting on a teammate's review, a PR stacked on one behind it, in chain order."""
-    nodes = {}
-
+def place_awaiting(v: View, s: Snapshot, queued, now: float):
+    """Awaiting review: a full row per PR waiting on a teammate's review, with its status split, in stack order; a PR stacked on
+    another open one says which it waits on, on its own row. A PR whose registered prerequisite (the PR before it in a stack.json
+    chain) is still open is never the human's move: from Needs you it goes to In flight, saying what it waits on."""
     def hidden(it):
-        d = dismissed.get(pr_key(it.raw_pr.url))
+        d = s.dismissed.get(pr_key(it.raw_pr.url))
         return d is not None and d.head == it.raw_pr.head and d.review == it.label
-    for it in v.awaiting_rows:
-        if hidden(it):
-            continue
-        nodes[pr_key(it.raw_pr.url)] = (it, True)
-    if not nodes:
-        return
-    for it in v.in_progress:
-        if it.moved and it.raw_pr is not None and pr_key(it.raw_pr.url) and pr_key(it.raw_pr.url) not in nodes:
-            nodes[pr_key(it.raw_pr.url)] = (it, False)
-    parent, rank = {}, {}
-    for c in stacks:
+    nodes = {}  # every open PR with a row, by key: a dismissed one too, which is still open
+    for it in v.awaiting_rows + v.needs_you + v.in_progress:
+        k = pr_key(it.raw_pr.url) if it.raw_pr is not None and it.raw_pr.state not in ("MERGED", "CLOSED") else ""
+        if k and k not in nodes:
+            nodes[k] = it
+    ended = merged_prs(s) | closed_prs(s)
+    registered, rank = {}, {}
+    for c in s.stacks:
         for i, n in enumerate(c.prs):
             k = f"{c.repo}#{n}"
             rank[k] = i
             if i > 0:
-                parent[k] = f"{c.repo}#{c.prs[i - 1]}"
+                registered[k] = f"{c.repo}#{c.prs[i - 1]}"
+    parent = dict(registered)
     heads = {}
-    for k, (it, _) in nodes.items():
+    for k, it in nodes.items():
         b = it.raw_pr.branch or it.branch
         if b:
             heads[repo_of(k) + "|" + b] = k
-    for k, (it, _) in nodes.items():
+    for k, it in nodes.items():
         if k not in parent and it.raw_pr.base:
             p = heads.get(repo_of(k) + "|" + it.raw_pr.base)
             if p and p != k:
                 parent[k] = p
-    front = {}
 
-    def front_of(k, seen):
-        if k in front:
-            return front[k]
-        f = ""
-        p = parent.get(k, "")
-        if p and p in nodes and p not in seen:
-            seen.add(k)
-            f = front_of(p, seen)
-        if not f and nodes[k][1]:
-            f = k
-        front[k] = f
-        return f
+    def is_open(k):
+        """A PR with a row is open; a registered one without a row is too, unless GitHub said it merged or closed."""
+        return k in nodes or k not in ended
+    path = {}
+
+    def path_of(k, seen):
+        """k's chain from its stack's root down to k. A link to a PR no longer open is dropped, and so is the one that closes a
+        cycle (bad data), the same way every time."""
+        if k in path:
+            return path[k]
+        p = parent.get(k)
+        if p and (p in seen or p == k or not is_open(p)):
+            parent.pop(k)
+            p = None
+        path[k] = (path_of(p, seen | {k}) if p else []) + [k]
+        return path[k]
     for k in sorted(nodes):
-        front_of(k, set())
-    children = {}
-    for k in nodes:
-        p = parent.get(k, "")
-        if p and front.get(k) and front[k] != k:
-            children.setdefault(p, []).append(k)
-    def pill_cmp(a, b):
-        """By repo, then place in a stack.json chain, then number: the order they stack in."""
-        if repo_of(a) != repo_of(b):
-            return -1 if repo_of(a) < repo_of(b) else 1
-        if a in rank and b in rank and rank[a] != rank[b]:
-            return rank[a] - rank[b]
-        return pr_number_of(a) - pr_number_of(b)
-    for kids in children.values():
-        kids.sort(key=functools.cmp_to_key(pill_cmp))
+        path_of(k, set())
 
-    def pill(node, waits_on):
-        p = new_pill(node[0], pr_key(node[0].raw_pr.url))
-        if node[1] and can_auto_merge(node[0].raw_pr, node[0].raw_pr.move):
-            p.actions.auto_merge = True  # sent for review, not yet set to merge itself: the other half of sending it stays
-        if waits_on:
-            p.waits_on = f"#{pr_number_of(waits_on)}"
-        ts = queued.get(p.actions.item)
+    def waits_on(k):
+        return f"#{pr_number_of(parent[k])}" if k in parent else ""
+
+    rows = [it for it in v.awaiting_rows if not hidden(it)]
+    for it in rows:
+        k = pr_key(it.raw_pr.url)
+        it.waits_on = waits_on(k)
+        it.icon, it.badge = "pr", False
+        if it.pr is not None:
+            it.pr.checks = ""  # the split says it
+        it.split = status_split(it.raw_pr, k, v.posted)
+        it.when = it.when or float((v.posted or {}).get(k) or 0) or it.raw_pr.created
+        it.actions = Actions(item=PILL_ITEM + k, recheck=True, dismiss=True, for_pr=True, head=it.raw_pr.head)
+        it.actions.auto_merge = can_auto_merge(it.raw_pr, it.raw_pr.move)  # sent for review, not yet set to merge itself
+        ts = queued.get(it.actions.item)
         if ts is not None and now - ts < STUCK_AFTER:
-            p.rechecking, p.actions.recheck = True, False
-        return p
-    stacked = set()
-    fronts = sorted((k for k, f in front.items() if f == k), key=lambda k: (repo_of(k), -pr_number_of(k)))
-    for k in fronts:
-        p = pill(nodes[k], "")
+            it.sent, it.actions.recheck = SENT_TEXT["recheck"], False
 
-        def walk(k):
-            for c in children.get(k, []):
-                stacked.add(id(nodes[c][0]))
-                if not hidden(nodes[c][0]):
-                    p.behind.append(pill(nodes[c], k))
-                walk(c)
-        walk(k)
-        v.awaiting.append(p)
-    v.pills = {}
-    for f in v.awaiting:
-        v.pills[f.actions.item] = f
-        for b in f.behind:
-            v.pills[b.actions.item] = b
-    if stacked:
-        v.in_progress = [it for it in v.in_progress if id(it) not in stacked]
-
-
-def new_pill(it: Item, key: str) -> Pill:
-    title = (it.raw_pr.title or "").strip() or it.title or repo_name(key)
-    n = pr_number_of(key)
-    return Pill(id=f"aw-{slug(repo_of(key))}-{n}", key=key, url=it.raw_pr.url, title=title, short=short_title(title), num=f"#{n}",
-                label=it.label, posted=it.posted, head=it.raw_pr.head,
-                actions=Actions(item=PILL_ITEM + key, recheck=True, dismiss=True, head=it.raw_pr.head))
+    def order(it):
+        """By repo, newest stack first, then down its chain: stack.json's order, else the PR number. A stack's place is its first
+        PR with a row: one not followed yet never outranks the newest first."""
+        k = pr_key(it.raw_pr.url)
+        p = [x for x in path[k] if x in nodes]
+        return repo_of(k), -pr_number_of(p[0]), [(rank.get(x, len(rank)), pr_number_of(x)) for x in p[1:]]
+    v.awaiting = sorted(rows, key=order)
+    v.awaiting_prs = {it.actions.item: it for it in v.awaiting}
+    live = {"w-" + w.name for w in s.workers if w.state == "live"}
+    for it in list(v.needs_you):
+        k = pr_key(it.raw_pr.url) if it.moved and it.raw_pr is not None else ""
+        if k and k in parent and parent[k] == registered.get(k):
+            it.icon, it.badge = "pr", False
+            it.actions = Actions(item=it.id, discuss=True, reply=True) if it.id in live else None  # as In flight's live worker rows
+            v.needs_you.remove(it)
+            v.in_progress.append(it)
+    for it in v.needs_you + v.in_progress:
+        if it.raw_pr is not None and pr_key(it.raw_pr.url) in nodes:
+            it.waits_on = waits_on(pr_key(it.raw_pr.url))
 
 
-def short_title(s: str) -> str:
-    s = " ".join(s.split())
-    if len(s) <= SHORT_MAX:
-        return s
-    cut = s[:SHORT_MAX - 1]
-    i = cut.rfind(" ")
-    if i >= 0 and i >= SHORT_MAX - 12:
-        cut = cut[:i]
-    return cut.rstrip(" .,:;-–—·") + "…"
+def status_split(p: PR, key: str, posted) -> List[Part]:
+    """Where an awaiting PR stands in sending and merging: reviewers requested, posted in #open-prs (where a channel is set),
+    auto-merge, the merge queue, approvals and changes requested, and checks."""
+    parts = [Part("ok", "reviewers " + ", ".join(p.requested)) if p.requested else Part("wait", "no reviewer requested")]
+    if posted is not None:
+        parts.append(Part("ok", "posted in #open-prs") if key in posted else Part("wait", "not posted in #open-prs"))
+    parts.append(Part("ok", "auto-merge on") if p.auto_merge else Part("wait", "auto-merge off"))
+    parts.append(Part("ok", "in merge queue") if p.queued else Part("wait", "not in merge queue"))
+    approvals = sum(1 for st in p.reviews.values() if st == "APPROVED")
+    parts.append(Part("ok", f"{approvals} approval{'s' if approvals > 1 else ''}") if approvals else Part("wait", "no approvals"))
+    changes = sorted(who for who, st in p.reviews.items() if st == "CHANGES_REQUESTED")
+    if changes:
+        parts.append(Part("bad", "changes requested by " + ", ".join(changes)))
+    checks = {"success": Part("ok", "checks green"), "failure": Part("bad", "checks failing"), "pending": Part("wait", "checks running")}
+    if p.checks in checks:
+        parts.append(checks[p.checks])
+    return parts
+
+
+def closed_prs(s: Snapshot) -> set:
+    """PRs GitHub last said were closed unmerged."""
+    out = set()
+    if s.watch:
+        for p in [ww.pr for ww in s.watch.workers.values()] + list(s.watch.prs.values()):
+            if p is not None and p.state == "CLOSED":
+                out.add(pr_key(p.url))
+    return out
 
 
 def repo_of(key: str) -> str:

@@ -84,14 +84,9 @@ def find(items, name) -> view.Item:
     return view.Item()
 
 
-def pill_keys(pills) -> str:
-    out = []
-    for p in pills:
-        k = p.key
-        if p.behind:
-            k += "[" + " ".join(b.num.lstrip("#") for b in p.behind) + "]"
-        out.append(k)
-    return " ".join(out)
+def row_keys(rows) -> str:
+    """Each PR row's key, with <n when it waits on #n."""
+    return " ".join(state.pr_key(it.raw_pr.url) + ("<" + it.waits_on.lstrip("#") if it.waits_on else "") for it in rows if it.raw_pr)
 
 
 def write(path, text):
@@ -440,21 +435,24 @@ class AwaitingActions(DashCase):
         self.assertEqual((code, out), (202, {"seq": 1}))
         got = self.queued(d)
         self.assertEqual(got, [state.Action(seq=1, ts=FIXTURE_NOW, item="pr:acme/web#907", option="recheck", status="queued")])
-        # The pill stays, re-checking, with no second Re-check until athena takes this one up.
+        # The row (abc-452's, whose PR #907 is) stays, saying the re-check is sent, with no second Re-check until athena takes
+        # this one up.
         main, _, _ = srv.snapshot()
-        pill = between(main, '<div class="apr rechecking" id="aw-acme-web-907"', "</div>\n</div>")
-        self.assertTrue(pill and 'data-option="recheck"' not in pill and 'data-option="dismiss"' in pill and ', re-checking"' in pill,
-                        f"pill {pill!r}")
+        row = between(main, '<li id="w-abc-452"', "</div>\n</li>")
+        self.assertTrue(row and 'data-option="recheck"' not in row and 'data-option="dismiss"' in row and
+                        '<span class="sent">re-check sent</span>' in row, f"row {row!r}")
         code, out = self.post(srv, base, '{"item": "pr:acme/web#907", "option": "recheck"}')
         self.assertEqual(code, 422, f"a second re-check: {out}")
         # Undo, as for any answer: Re-check is offered again.
         code, out = self.post(srv, base, '{"seq": 1, "undo": true}')
         self.assertEqual(code, 202, f"undo: {out}")
         main, _, _ = srv.snapshot()
-        self.assertIn('<div class="apr" id="aw-acme-web-907" ', main, "still re-checking after the undo")
-        # A pill stacked behind another has its own Re-check.
+        self.assertIn('data-option="recheck"', between(main, '<li id="w-abc-452"', "</div>\n</li>"), "still re-checking after the undo")
+        # A PR stacked on another has its own row and Re-check; one In flight has none.
+        code, out = self.post(srv, base, '{"item": "pr:acme/web#908", "option": "recheck"}')
+        self.assertEqual(code, 202, f"stacked: {out}")
         code, out = self.post(srv, base, '{"item": "pr:acme/web#909", "option": "recheck"}')
-        self.assertEqual(code, 202, f"behind: {out}")
+        self.assertEqual(code, 422, f"in flight: {out}")
 
     def test_pill_actions_the_server_refuses(self):
         d = self.copy_fixture()
@@ -493,14 +491,14 @@ class AwaitingActions(DashCase):
                          f"dismissed-prs.json {data}")
         self.assertEqual((d / DISMISS_FILE).stat().st_mode & 0o777, 0o600)
         main, _, _ = srv.snapshot()
-        self.assertNotIn('id="aw-acme-web-907"', main, "the dismissed pill is still on the page")
-        self.assertIn('Awaiting review <span class="count">6</span>', main, "the dismissed pill is still on the page")
-        self.assertEqual(self.post(srv, base, '{"item": "pr:acme/web#907", "option": "dismiss"}')[0], 422, "a dismissed pill offers nothing")
+        self.assertNotIn('id="w-abc-452"', main, "the dismissed row is still on the page")
+        self.assertIn('Awaiting review <span class="count">5</span>', main, "the dismissed row is still on the page")
+        self.assertEqual(self.post(srv, base, '{"item": "pr:acme/web#907", "option": "dismiss"}')[0], 422, "a dismissed row offers nothing")
         # Undo names the PR, as a dismiss has no seq.
         code, out = self.post(srv, base, '{"item": "pr:acme/web#907", "undo": true}')
         self.assertEqual(code, 202, f"undo: {out}")
         main, _, _ = srv.snapshot()
-        self.assertIn('id="aw-acme-web-907"', main, "undo did not bring the pill back")
+        self.assertIn('id="w-abc-452"', main, "undo did not bring the row back")
         self.assertEqual(self.post(srv, base, '{"item": "pr:acme/web#907", "undo": true}')[0], 409, "a second undo")
 
         # Dismissed again, it shows once its PR has a new head commit.
@@ -520,27 +518,27 @@ class AwaitingActions(DashCase):
         (d / WATCH_FILE).write_text(watch.replace(old, '"head": "0000000aaaaa",\n        ' + tail, 1))
         srv.refresh(True)
         main, _, _ = srv.snapshot()
-        self.assertIn('id="aw-acme-web-907"', main, "a new commit did not bring the pill back")
+        self.assertIn('id="w-abc-452"', main, "a new commit did not bring the row back")
 
-    def test_dismissing_a_stacks_front_promotes_the_next(self):
+    def test_dismissing_a_stacks_bottom_hides_it_alone(self):
         d = self.copy_fixture()
         srv, base = self.start(d)
         code, out = self.post(srv, base, '{"item": "pr:acme/web#906", "option": "dismiss"}')
         self.assertEqual(code, 202, out)
         _, v, _ = srv.snapshot()
-        self.assertEqual(pill_keys(v.awaiting), "acme/api#71 acme/docs#212 acme/web#6452 acme/web#908[909] acme/web#907")
+        self.assertEqual(row_keys(v.awaiting), "acme/api#71 acme/docs#212 acme/web#6452 acme/web#907 acme/web#908<906")
 
     def test_the_row_is_absent_with_nothing_awaiting(self):
         d = self.copy_fixture()
         srv, base = self.start(d)
         for k in ("906", "907", "6452"):
             self.post(srv, base, f'{{"item": "pr:acme/web#{k}", "option": "dismiss"}}')
-        self.post(srv, base, '{"item": "pr:acme/web#908", "option": "dismiss"}')  # promoted when 906 went
+        self.post(srv, base, '{"item": "pr:acme/web#908", "option": "dismiss"}')
         self.post(srv, base, '{"item": "pr:acme/api#71", "option": "dismiss"}')
         self.post(srv, base, '{"item": "pr:acme/docs#212", "option": "dismiss"}')
         main, v, _ = srv.snapshot()
-        self.assertFalse(v.awaiting or "awaiting" in main or 'class="apr' in main, f"the row is still there: {pill_keys(v.awaiting)}")
-        # #909 waited on #908 only: back in In flight, its own row.
+        self.assertFalse(v.awaiting or 'class="group awaiting"' in main or "h-awaiting" in main, f"the stage is still there: {row_keys(v.awaiting)}")
+        # #909, waiting on #908, is In flight, its own row.
         self.assertIn('id="pr-acme-web-909"', main, "#909 has no place")
 
 
@@ -589,12 +587,12 @@ class ServerTest(DashCase):
         for want in [
             "<title>(13) athena</title>",
             '<p class="health ok" title="athena doctor&#39;s last check: ',
-            '<h2 id="h-awaiting">Awaiting review <span class="count">7</span></h2>',
+            '<h2 id="h-awaiting">Awaiting review <span class="count">6</span></h2>',
             '<h2 id="h-needs">Needs you <span class="count">13</span></h2>',
             '<details class="more" data-fold="needs"><summary>6 more</summary>',  # newest first: the default (a1) shows above the fold
             '<span class="auto">athena takes the rec at ',
             '<h2 id="h-ready">Ready for you <span class="count">2</span></h2>',
-            '<h2 id="h-progress">In flight <span class="count">6</span></h2>',
+            '<h2 id="h-progress">In flight <span class="count">7</span></h2>',
             '<details class="group done" data-fold="done" aria-labelledby="h-done"><summary><h2 id="h-done">Done today <span class="count">2</span></h2></summary>',
             '<p class="snoozed">1 snoozed',
             '<a class="ticket" href="https://linear.app/acme/issue/ABC-108">ABC-108</a>',

@@ -78,14 +78,9 @@ def snapshot_of(*prs) -> Snapshot:
     return s
 
 
-def pill_keys(pills) -> str:
-    out = []
-    for p in pills:
-        k = p.key
-        if p.behind:
-            k += "[" + " ".join(b.num.lstrip("#") for b in p.behind) + "]"
-        out.append(k)
-    return " ".join(out)
+def row_keys(rows) -> str:
+    """Each PR row's key, with <n when it waits on #n."""
+    return " ".join(state.pr_key(it.raw_pr.url) + ("<" + it.waits_on.lstrip("#") if it.waits_on else "") for it in rows if it.raw_pr)
 
 
 def between(s, start, end) -> str:
@@ -221,16 +216,19 @@ class View(DashCase):
     def test_build_groups_the_fixture(self):
         v = build(state.Store(FIXTURE).load(), FIXTURE_NOW, "acme")
         self.assertEqual(ids(v.needs_you), "a7 a2 abc-102 abc-106 web a1 a5 a6 abc-108 abc-104 api web web", "needs you")
-        self.assertEqual(ids(v.in_progress), "abc-109 abc-101 abc-103 abc-107 a9 a12", "in progress")
+        self.assertEqual(ids(v.in_progress), "abc-109 abc-101 abc-103 abc-107 a9 a12 web", "in progress")
         self.assertEqual(ids(v.done), "a10 abc-100", "done today")
         self.assertEqual(v.title, "(13) athena")
 
-        # The screenshot case: every PR awaiting a teammate's review is a pill on the Awaiting review row, a live idle
-        # worker's (#907) as much as a followed one's, and the stack.json chain 906 <- 908 <- 909 is one pill with two behind.
-        self.assertEqual(pill_keys(v.awaiting), "acme/api#71 acme/docs#212 acme/web#6452 acme/web#907 acme/web#906[908 909]", "awaiting")
+        # The screenshot case: every PR awaiting a teammate's review has its own row under Awaiting review, a live idle
+        # worker's (#907) as much as a followed one's. In the stack.json chain 906 <- 908 <- 909, 908 says it waits on 906 and
+        # 909, whose checks run, is In flight saying it waits on 908.
+        self.assertEqual(row_keys(v.awaiting), "acme/api#71 acme/docs#212 acme/web#6452 acme/web#907 acme/web#906 acme/web#908<906", "awaiting")
+        self.assertEqual(row_keys(v.in_progress).split()[-1], "acme/web#909<908", "in progress PRs")
         own = v.awaiting[3]
-        self.assertTrue(own.label == "awaiting review · alex" and own.title == "Saved searches sync across devices" and own.num == "#907"
-                        and own.url == "https://github.com/acme/web/pull/907", f"abc-452's pill {own}")
+        self.assertTrue(own.label == "awaiting review · alex" and own.title == "Saved searches sync across devices" and own.pr.text == "#907"
+                        and own.pr.url == "https://github.com/acme/web/pull/907" and own.id == "w-abc-452" and own.ticket == "ABC-452",
+                        f"abc-452's row {own}")
         # Items: the human's calls in Needs you, the one due tomorrow first; results and an applied default in Ready for
         # you; an item on a live worker names that worker's row; athena's own and CI's moves In flight; today's resolved one
         # in Done; a snoozed one off the page.
@@ -487,7 +485,7 @@ class View(DashCase):
             return " | ".join(f"{it.pr.text} {it.label}" for it in items)
         self.assertEqual(label(v.needs_you), "#12 checks failing | #2 no reviewer requested | #14 approved · yours to merge", "needs you")
         self.assertEqual(label(v.in_progress), "#10 approved · in merge queue | #11 approved · auto-merge on | #13 draft", "in progress")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#1", "awaiting")  # its live worker's PR, once
+        self.assertEqual(row_keys(v.awaiting), "acme/web#1", "awaiting")  # its live worker's PR, once
         self.assertEqual(label(v.done), "#3 merged", "done")
         r = v.needs_you[1]
         self.assertTrue(r.name == "abc-2" and r.ticket == "ABC-2" and r.icon == "done" and r.badge, f"retired worker's open PR {r}")
@@ -580,14 +578,15 @@ class View(DashCase):
         # A worker's row an item names: the item's name, the worker's name and title, its ticket, repo and PR.
         for want in ["billing export", "abc-103", "#906", "acme/web#906"]:
             self.assertIn(want, row("w-abc-103"), f"w-abc-103 lacks {want!r}")
-        # The Awaiting review pills match the same way.
-        for p in v.awaiting:
-            s = p.search()
-            self.assertTrue(p.title.lower() in s and p.num in s and p.key in s, f"pill {p.id}: {s!r}")
-        # On the page, every row and pill carries it.
+        # The Awaiting review rows match the same way.
+        for it in v.awaiting:
+            s = it.search()
+            self.assertTrue(it.title.lower() in s and it.pr.text in s and state.pr_key(it.pr.url) in s, f"row {it.id}: {s!r}")
+        # On the page, every row carries it.
         _, base = self.start(self.copy_fixture())
         _, html = self.get(base + "/")
-        self.assertTrue('<li id="ask-a1" class="item has-view" data-search="export queue start' in html and 'class="apr" id="' in html
+        self.assertTrue('<li id="ask-a1" class="item has-view" data-search="export queue start' in html and
+                        '<section class="group awaiting"' in html
                         and html.count('data-search="') >= len(all_) + len(v.awaiting),
                         f"rows without data-search: {html.count('data-search=')} of {len(all_)}+{len(v.awaiting)}")
 
@@ -629,8 +628,8 @@ class View(DashCase):
         self.assertEqual(ids(v.ready), "res-new res-old", "ready for you")
         self.assertEqual(ids(v.in_progress), "req-new run-new run-old req-old", "in flight")
 
-    def test_awaiting_pills_are_newest_first(self):
-        """Awaiting review: the newest PR first (the higher number, within a repo), while a stack's PRs behind it keep chain order."""
+    def test_awaiting_rows_are_newest_first(self):
+        """Awaiting review: the newest stack first (the higher number, within a repo), while a stack's PRs follow it in chain order."""
         v = build(snapshot_of(
             awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False),
             awaiting_pr(5, "main", AWAITING_ALEX, "awaiting", False),
@@ -638,16 +637,21 @@ class View(DashCase):
             awaiting_pr(6, "b3", AWAITING_ALEX, "awaiting", False),
             awaiting_pr(4, "b3", AWAITING_ALEX, "awaiting", False),
         ), FIXTURE_NOW, "acme")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#5 acme/web#3[4 6] acme/web#1", "awaiting")
-        # Two pills of one stack.json chain whose middle PR is gone: a chain's place never outranks the newest first, and pills from
-        # chains and from none sort the same every time.
+        self.assertEqual(row_keys(v.awaiting), "acme/web#5 acme/web#3 acme/web#4<3 acme/web#6<3 acme/web#1", "awaiting")
+        # stack.json chains whose middle PR (#2) and bottom (#4) no PR row shows: not followed yet, so taken as open, they hold
+        # their chains (3 follows 1, as it waits on 2); once GitHub says they merged, each PR stands alone. Rows from chains
+        # and from none sort the same every time, and a PR not followed never outranks the newest first.
         s = snapshot_of(awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False), awaiting_pr(3, "main", AWAITING_ALEX, "awaiting", False),
                         awaiting_pr(9, "main", AWAITING_ALEX, "awaiting", False), awaiting_pr(5, "main", AWAITING_ALEX, "awaiting", False),
                         awaiting_pr(7, "main", AWAITING_ALEX, "awaiting", False))
         s.stacks = [Stack(repo="acme/web", prs=[1, 2, 3]), Stack(repo="acme/web", prs=[4, 9]), Stack(repo="acme/web", prs=[5, 100])]
         for _ in range(50):
-            self.assertEqual(pill_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#9 acme/web#7 acme/web#5 acme/web#3 acme/web#1",
-                             "chained pills")
+            self.assertEqual(row_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#9<4 acme/web#7 acme/web#5 acme/web#1 acme/web#3<2",
+                             "chained rows")
+        for n in (2, 4):
+            s.watch.prs[f"acme/web#{n}"] = PR(number=n, url=f"https://github.com/acme/web/pull/{n}", state="MERGED")
+        self.assertEqual(row_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#9 acme/web#7 acme/web#5 acme/web#3 acme/web#1",
+                         "merged links")
 
 
 # kinds_test.go
@@ -655,8 +659,8 @@ class View(DashCase):
 class Kinds(DashCase):
     def test_each_kind_offers_its_buttons(self):
         for kind, athena_merges, want in [
-            ("unrequested", False, "review-post discuss"),  # a human-merge repo: no Auto-merge
-            ("unrequested", True, "review-post auto-merge discuss"),
+            ("unrequested", False, "request-review discuss"),  # a human-merge repo: no Auto-merge; no channel set: no post
+            ("unrequested", True, "request-review auto-merge discuss"),
             ("failing", False, "recheck discuss"),
             ("approved", False, "open-pr discuss"),  # a human-merge repo: the human merges on GitHub
             ("approved", True, "open-pr go auto-merge discuss"),
@@ -686,7 +690,7 @@ class Kinds(DashCase):
         q = followed(21, "", "no reviewer requested", "unrequested", True)
         f = followed(22, "", "checks failing", "failing", True)
         html = render(build(snapshot_of(q, f), FIXTURE_NOW, "acme"), time.time())
-        for want in ['data-option="review-post" aria-label="Review + post"', 'data-option="recheck" aria-label="Re-check and fix"']:
+        for want in ['data-option="request-review" aria-label="Request reviewers"', 'data-option="recheck" aria-label="Re-check and fix"']:
             self.assertIn(want, html)
 
     def test_merge_only_with_a_head_to_bind_the_go_to(self):
@@ -728,7 +732,7 @@ class Kinds(DashCase):
         d = self.copy_fixture()
         srv, base = self.start(d)
         for i, body in enumerate([
-            '{"item": "pr:acme/web#912", "option": "review-post"}',
+            '{"item": "pr:acme/web#912", "option": "request-review"}',  # the fixture sets no #open-prs channel
             '{"item": "pr:acme/web#913", "option": "recheck"}',
             '{"item": "pr:acme/api#75", "option": "go", "head": "8d1c2b3a4f5e"}',
             '{"item": "pr:acme/web#48", "discuss": true}',
@@ -736,7 +740,7 @@ class Kinds(DashCase):
             code, out = self.post(srv, base, body)
             self.assertTrue(code == 202 and out["seq"] == i + 1, f"{body}: {code} {out}")
         got = queued(d)
-        self.assertTrue(len(got) == 4 and got[0].option == "review-post" and got[1].option == "recheck" and got[2].option == "go"
+        self.assertTrue(len(got) == 4 and got[0].option == "request-review" and got[1].option == "recheck" and got[2].option == "go"
                         and got[3].discuss, got)
         # The go names the head the human saw, so athena merges that commit or none.
         data = (d / state.ACTIONS).read_text()
@@ -759,7 +763,7 @@ class Kinds(DashCase):
             ('{"item": "pr:acme/api#75", "option": "go", "head": "0000000000aa"}', 409),  # the PR moved on since the page
             ('{"item": "pr:acme/web#912", "option": "review-post", "head": "a1b2c3d4e5f6"}', 400),  # a head is a go's or auto-merge's
             ('{"item": "pr:acme/web#912", "option": "auto-merge", "head": "3c9a7e5d1b20"}', 422),  # a human-merge repo: no Auto-merge
-            ('{"item": "pr:acme/web#912", "option": "request-review"}', 422),  # replaced by Review + post
+            ('{"item": "pr:acme/web#912", "option": "review-post"}', 422),  # no #open-prs channel set: no post promised
             ('{"item": "w-abc-108", "discuss": true}', 422),  # its row answers for its PR now
         ]:
             with self.subTest(body):
@@ -818,10 +822,10 @@ class SendButtons(DashCase):
         p.move.athena_merges = True
         return p
 
-    def apr_pills(self, v, key) -> str:
-        html = render(v)
-        pill = between(html, f'<div class="acts" data-item="pr:{key}">', "</div>")
-        return " ".join(_OPTION.findall(pill))
+    def awaiting_pills(self, v, key) -> str:
+        """The buttons of PR key's row under Awaiting review."""
+        html = between(render(v), '<section class="group awaiting"', "</section>")
+        return " ".join(_OPTION.findall(between(html, f'data-item="pr:{key}"', "</div>")))
 
     def test_a_pr_to_send_offers_both(self):
         v = build(posted_snapshot([], self.to_send()), FIXTURE_NOW, "acme")
@@ -830,6 +834,28 @@ class SendButtons(DashCase):
         self.assertIn('data-option="auto-merge" data-head="sha20" aria-label="Auto-merge"', html)
         a = v.actionable["pr:acme/web#20"]
         self.assertTrue(a.allows("review-post") and a.allows("auto-merge") and a.head == "sha20", a)
+
+    def test_the_send_button_says_what_is_enabled(self):
+        """With open_prs_channel set the button is Review + post; with none it is Request reviewers, which never promises a post."""
+        v = build(posted_snapshot([], self.to_send()), FIXTURE_NOW, "acme")
+        a = v.actionable["pr:acme/web#20"]
+        self.assertTrue(a.allows("review-post") and not a.allows("request-review"), a)
+        self.assertIn('data-option="review-post" aria-label="Review + post"', render(v))
+        s = posted_snapshot(None, self.to_send())
+        s.open_prs_channel = ""
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "request-review auto-merge discuss")
+        a = v.actionable["pr:acme/web#20"]
+        self.assertTrue(a.allows("request-review") and not a.allows("review-post"), a)
+        row = between(render(v), '<li id="pr-acme-web-20"', "</div>\n</li>")
+        self.assertIn('<button type="button" class="pill" data-option="request-review" aria-label="Request reviewers" '
+                      'data-tip="Request its reviewer team">', row)
+        self.assertNotIn("#open-prs", row, "no post promised")
+        # Sent: it says so, Auto-merge stays, and Request reviewers waits as Review + post would.
+        s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="request-review", status="queued")]
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertTrue(self.row_pills(v, "pr-acme-web-20") == "auto-merge discuss" and find(v.needs_you, "web").sent == "review request sent",
+                        v.needs_you)
 
     def test_one_click_leaves_the_other(self):
         s = posted_snapshot([], self.to_send())
@@ -847,22 +873,23 @@ class SendButtons(DashCase):
         self.assertEqual(find(v.needs_you, "web").sent, "auto-merge sent, review + post sent")
 
     def test_posted_it_keeps_auto_merge_and_drops_review_post(self):
-        # Recorded in open-prs-posted.json: it awaits a teammate on the Awaiting review row, its pill keeping Auto-merge at its head.
+        # Recorded in open-prs-posted.json: it awaits a teammate under Awaiting review, its row keeping Auto-merge at its head.
         v = build(posted_snapshot(["acme/web#20"], self.to_send()), FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#20" and not v.needs_you, f"awaiting {pill_keys(v.awaiting)}")
-        self.assertEqual(self.apr_pills(v, "acme/web#20"), "recheck auto-merge dismiss")
-        self.assertIn('class="pill automerge" data-option="auto-merge" data-head="sha20"', render(v))
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#20" and not v.needs_you, f"awaiting {row_keys(v.awaiting)}")
+        self.assertEqual(self.awaiting_pills(v, "acme/web#20"), "recheck auto-merge dismiss")
+        self.assertIn('data-option="auto-merge" data-head="sha20" aria-label="Auto-merge"', between(render(v), '<section class="group awaiting"', "</section>"))
         a = v.actionable["pr:acme/web#20"]
         self.assertTrue(a.allows("auto-merge") and not a.allows("review-post") and a.head == "sha20", a)
         # A reviewer requested, by HQ's Review + post or by hand: the same.
         r = awaiting_pr(21, "main", AWAITING_ALEX, "awaiting", False)
         r.move.athena_merges = True
         v = build(posted_snapshot([], r), FIXTURE_NOW, "acme")
-        self.assertEqual(self.apr_pills(v, "acme/web#21"), "recheck auto-merge dismiss")
-        # Its Auto-merge sent from the pill: gone until athena is done.
+        self.assertEqual(self.awaiting_pills(v, "acme/web#21"), "recheck auto-merge dismiss")
+        # Its Auto-merge sent from the row: gone until athena is done, and the row says it is sent.
         s = posted_snapshot(["acme/web#20"], self.to_send())
         s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="auto-merge", status="queued")]
-        self.assertEqual(self.apr_pills(build(s, FIXTURE_NOW, "acme"), "acme/web#20"), "recheck dismiss")
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertTrue(self.awaiting_pills(v, "acme/web#20") == "recheck dismiss" and v.awaiting[0].sent == "auto-merge sent", v.awaiting)
 
     def test_auto_merge_on_keeps_review_post_and_drops_auto_merge(self):
         p = self.to_send()
@@ -871,7 +898,7 @@ class SendButtons(DashCase):
         self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "review-post discuss")
         self.assertFalse(v.actionable["pr:acme/web#20"].allows("auto-merge"))
         v = build(posted_snapshot(["acme/web#20"], p), FIXTURE_NOW, "acme")
-        self.assertEqual(self.apr_pills(v, "acme/web#20"), "recheck dismiss", "posted and auto-merge on: both sent")
+        self.assertEqual(self.awaiting_pills(v, "acme/web#20"), "recheck dismiss", "posted and auto-merge on: both sent")
 
     def test_auto_merge_is_read_from_watch_json(self):
         d = self.dir()
@@ -879,7 +906,7 @@ class SendButtons(DashCase):
                                '"url": "https://github.com/acme/api/pull/1", "state": "OPEN", "head": "8d1c2b3a4f5e", "auto_merge": true, '
                                '"move": {"kind": "unrequested", "label": "no reviewer requested", "needs": true, "human_merge": false}}}}')
         v = build(state.Store(d).load(), FIXTURE_NOW, "acme")
-        self.assertEqual(self.row_pills(v, "pr-acme-api-1"), "review-post discuss")
+        self.assertEqual(self.row_pills(v, "pr-acme-api-1"), "request-review discuss")  # no channel set: Request reviewers
 
     def test_a_decision_with_two_options_and_no_rec_shows_both_on_its_row(self):
         a = item("a1", "decision", "you", "Send #41", "Review + post or auto-merge?", FIXTURE_NOW - 60)
@@ -996,14 +1023,14 @@ class OpenPRs(DashCase):
         posted = awaiting_pr(20, "main", "no reviewer requested", "unrequested", True)
         unposted = awaiting_pr(21, "main", "no reviewer requested", "unrequested", True)
         v = build(posted_snapshot(["acme/web#20"], posted, unposted), FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#20" and v.awaiting_count == 1, f"awaiting {pill_keys(v.awaiting)}")
+        self.assertEqual(row_keys(v.awaiting), "acme/web#20", "awaiting")
         p = v.awaiting[0]
-        self.assertTrue(p.posted and p.label == "posted in #open-prs" and p.actions.recheck and p.actions.dismiss, f"pill {p}")
+        self.assertTrue(p.posted and p.label == "posted in #open-prs" and p.actions.recheck and p.actions.dismiss and not p.badge, f"row {p}")
         self.assertTrue(len(v.needs_you) == 1 and v.needs_you[0].pr.url == unposted.url, f"needs you {v.needs_you}")
         html = render(v)
-        pill = between(html, '<div class="apr" id="aw-acme-web-20"', "</div>\n</div>")
-        self.assertTrue('<span class="apr-posted">posted in #open-prs</span>' in pill and ', posted in #open-prs"' in pill,
-                        f"no marker on the pill: {pill}")
+        row = between(html, '<li id="pr-acme-web-20"', "</div>\n</li>")
+        self.assertTrue('<span class="label">posted in #open-prs</span>' in row and '<li class="ok"><svg class="pi" aria-hidden="true">'
+                        '<use href="#i-check"/></svg>posted in #open-prs</li>' in row, f"no marker on the row: {row}")
         self.assertEqual(self.row_pills(v, "pr-acme-web-21"), "review-post discuss", "the unposted row")
         self.assertIn('<button type="button" class="pill" data-option="review-post" aria-label="Review + post"', html)
 
@@ -1013,12 +1040,12 @@ class OpenPRs(DashCase):
         p = awaiting_pr(20, "main", "no reviewer requested", "unrequested", True)
         p.reviewed_at = POST_TS + 60
         v = build(posted_snapshot(["acme/web#20"], p), FIXTURE_NOW, "acme")
-        self.assertTrue(len(v.awaiting) == 0 and len(v.needs_you) == 1, f"awaiting {pill_keys(v.awaiting)}, needs {len(v.needs_you)}")
+        self.assertTrue(len(v.awaiting) == 0 and len(v.needs_you) == 1, f"awaiting {row_keys(v.awaiting)}, needs {len(v.needs_you)}")
         self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "review-post discuss")
         # A review from before the post: the post still asks for a fresh look.
         p.reviewed_at = POST_TS - 60
         v = build(posted_snapshot(["acme/web#20"], p), FIXTURE_NOW, "acme")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#20", "awaiting")
+        self.assertEqual(row_keys(v.awaiting), "acme/web#20", "awaiting")
 
     def test_a_re_post_after_the_review_awaits_review_again(self):
         p = awaiting_pr(20, "main", "no reviewer requested", "unrequested", True)
@@ -1026,7 +1053,7 @@ class OpenPRs(DashCase):
         s = posted_snapshot(["acme/web#20"], p)
         s.posted["acme/web#20"] = POST_TS + 120  # posted again after the review (the doorbell keeps the latest)
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#20" and v.awaiting[0].posted, f"awaiting {pill_keys(v.awaiting)}")
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#20" and v.awaiting[0].posted, f"awaiting {row_keys(v.awaiting)}")
 
     def test_only_a_teammates_review_counts(self):
         # watch.json as athena watch writes it: github-actions' COMMENTED review and the author's own are in "reviews", and
@@ -1041,7 +1068,7 @@ class OpenPRs(DashCase):
 	   "reviews": {"github-actions": "COMMENTED", "kim": "COMMENTED"}, "teammate_reviewed_at": "2026-10-14T21:00:00Z",
 	   "move": {"kind": "unrequested", "label": "no reviewer requested", "needs": true}}}}''')
         v = build(state.Store(d).load(), FIXTURE_NOW, "acme")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#20", "a bot's or the author's review moved it")
+        self.assertEqual(row_keys(v.awaiting), "acme/web#20", "a bot's or the author's review moved it")
         self.assertTrue(len(v.needs_you) == 1 and v.needs_you[0].pr.url == "https://github.com/acme/web/pull/21",
                         f"a teammate's review since the post did not: {v.needs_you}")
 
@@ -1051,9 +1078,9 @@ class OpenPRs(DashCase):
         s = posted_snapshot(["acme/web#20"], p, q)
         s.open_prs_channel = ""  # the key removed, the file left behind
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertEqual(len(v.awaiting), 0, f"awaiting {pill_keys(v.awaiting)}")
-        self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "review-post discuss")
-        self.assertEqual(self.row_pills(v, "pr-acme-web-21"), "review-post discuss")
+        self.assertEqual(len(v.awaiting), 0, f"awaiting {row_keys(v.awaiting)}")
+        self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "request-review discuss")
+        self.assertEqual(self.row_pills(v, "pr-acme-web-21"), "request-review discuss")
 
     def test_other_kinds_keep_their_rows_when_posted(self):
         for kind in ["approved", "mergeable", "changes", "failing", "draft", "pending", "queued"]:
@@ -1064,7 +1091,7 @@ class OpenPRs(DashCase):
                 with_ = build(posted_snapshot(["acme/web#20"], p), FIXTURE_NOW, "acme")
                 self.assertTrue(len(with_.awaiting) == 0 and len(with_.needs_you) == len(without.needs_you)
                                 and len(with_.in_progress) == len(without.in_progress),
-                                f"{kind} moved: awaiting {pill_keys(with_.awaiting)}, needs {len(with_.needs_you)}/{len(without.needs_you)}, "
+                                f"{kind} moved: awaiting {row_keys(with_.awaiting)}, needs {len(with_.needs_you)}/{len(without.needs_you)}, "
                                 f"in progress {len(with_.in_progress)}/{len(without.in_progress)}")
         # Awaiting a teammate already: the pill is as it was, no marker.
         a = awaiting_pr(22, "main", AWAITING_ALEX, "awaiting", False)
@@ -1124,16 +1151,16 @@ class OpenPRs(DashCase):
         write(d / state.POSTED, '{"acme/web#912": "1791499990.000100"}')
         srv.refresh(True)
         _, v, _ = srv.snapshot()
-        self.assertIn("pr:acme/web#912", v.pills, f"not on the Awaiting review row: {pill_keys(v.awaiting)}")
+        self.assertIn("pr:acme/web#912", v.awaiting_prs, f"not under Awaiting review: {row_keys(v.awaiting)}")
 
-    def test_a_posted_pill_is_not_rechecking_while_its_post_is_queued(self):
+    def test_a_posted_row_is_not_rechecking_while_its_post_is_queued(self):
         p = awaiting_pr(20, "main", "no reviewer requested", "unrequested", True)
         s = posted_snapshot(["acme/web#20"], p)
         s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="review-post", status="queued")]
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertTrue(len(v.awaiting) == 1 and not v.awaiting[0].rechecking and v.awaiting[0].actions.recheck, v.awaiting)
+        self.assertTrue(len(v.awaiting) == 1 and not v.awaiting[0].sent and v.awaiting[0].actions.recheck, v.awaiting)
         s.actions[0].option = "recheck"
-        self.assertTrue(build(s, FIXTURE_NOW, "acme").awaiting[0].rechecking, "a queued re-check no longer shows")
+        self.assertEqual(build(s, FIXTURE_NOW, "acme").awaiting[0].sent, "re-check sent", "a queued re-check no longer shows")
 
     def test_one_button_answer_per_pr_at_a_time(self):
         d = self.copy_fixture()
@@ -1150,10 +1177,10 @@ class OpenPRs(DashCase):
         code, _ = self.post(srv, base, '{"item": "pr:acme/web#912", "option": "review-post"}')
         self.assertEqual(code, 409, "a second Review + post for the PR")
 
-    def test_without_the_file_review_post_is_taken(self):
-        d = self.copy_fixture()
+    def test_without_the_file_request_reviewers_is_taken(self):
+        d = self.copy_fixture()  # no open-prs-posted.json, and no #open-prs channel set
         srv, base = self.start(d)
-        code, _ = self.post(srv, base, '{"item": "pr:acme/web#912", "option": "review-post"}')
+        code, _ = self.post(srv, base, '{"item": "pr:acme/web#912", "option": "request-review"}')
         self.assertEqual(code, 202)
 
     def test_the_posted_file_is_read_live_and_checked(self):
