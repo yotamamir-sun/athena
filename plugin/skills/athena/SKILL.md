@@ -134,6 +134,10 @@ With `--ultracode`, the spawn output and the ledger carry `ultracode: true` (and
 
 Exit code 3 means the worker is live but pending: its Claude stopped at a startup prompt (for example "Is this a project you trust?"), so its goal is not sent yet. Tell the human the Rex session and the prompt from the message; they answer it in that session, never you. Folder trust is not one of these: spawn marks the folder trusted before Claude starts. `athena watch` sends the goal once the worker is ready (`athena resume <w>` sends it by hand). `athena status` shows it as `goal pending (startup prompt)`; `athena retire <w>` works on it. Any other launch failure removes its session, or `athena status` lists it with the `athena retire` command to run.
 
+The dash's Tickets page connects a ticket's worker, PRs, branches and items by its Linear id: give `--linear` on every
+ticket's spawn, and a worker's PR title or branch names its id (`PLT-1234: ...`, `you/plt-1234-short`), so a second PR for
+the same ticket joins it there. An item about a ticket names its id or links its Linear issue.
+
 8. Move the Linear issue to In Progress. After launch, SendMessage the worker nothing; its goal is running. Subscribe for its next idle with SendMessage `notify_when_idle` only when you need to know (for example after a nudge).
 
 ## 3. Reacting to `athena watch` lines

@@ -132,6 +132,7 @@ class Item:
     posted: bool = False
     waits_on: str = ""  # "#n": the open PR this one is stacked on
     split: List[Part] = field(default_factory=list)  # an Awaiting review row's: where it stands in sending and merging
+    tickets: List[str] = field(default_factory=list)  # the tickets it belongs to (caps/dash/tickets.py), for the ticket filter
 
     def lead(self) -> str:
         return self.title if not self.href and self.title else self.name

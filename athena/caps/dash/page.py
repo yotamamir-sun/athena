@@ -144,8 +144,67 @@ class Page:
                 '<button type="button" class="undo">Undo</button></div>\n'
                 f'<script src="/static/app.js?v={e(boot)}"></script>\n</body>\n</html>')
 
-    def page(self, view, scheme, token, boot) -> str:
-        return f"{self.head(view.title, scheme, token, boot)}\n<main>{self.main(view)}</main>\n{self.foot(boot)}"
+    def page(self, view, scheme, token, boot, ticket=None) -> str:
+        """The main screen; with a ticket, filtered to its rows (app.js hides the others), under a chip that clears it."""
+        chip = ""
+        if ticket is not None:
+            title = f' <span class="call">{e(ticket.title)}</span>' if ticket.title and ticket.title != ticket.id else ""
+            chip = (f'<p class="ticket-filter" data-ticket="{e(ticket.id)}" role="status">{self.pi("git-pull-request")}Ticket '
+                    f'<a class="ticket" href="/tickets#t-{e(ticket.id.lower())}">{e(ticket.id)}</a>{title}'
+                    f'<a class="pill clear" href="/" aria-label="Clear the ticket filter">{self.pi("x")}Clear</a></p>\n')
+        return f"{self.head(view.title, scheme, token, boot, here='main')}\n{chip}<main>{self.main(view)}</main>\n{self.foot(boot)}"
+
+    def tickets_page(self, body, scheme, token, boot) -> str:
+        """The Tickets view around its <main>, rendered by the last refresh (tickets_main)."""
+        return (f"{self.head('Tickets · athena', scheme, token, boot, here='tickets')}\n"
+                f'<main class="full tickets" data-view="tickets">{body}</main>\n{self.foot(boot)}')
+
+    def tickets_main(self, idx) -> str:
+        """Each ticket athena tracks, a line per PR and per branch with no PR yet. Selecting one opens the main screen filtered to
+        it."""
+        body = (f'<ul>{"".join(self.ticket(t) for t in idx.shown)}</ul>' if idx.shown else
+                '<p class="empty">No tickets: none of the workers, PRs or items names one.</p>')
+        return ('<span hidden data-title="Tickets · athena"></span>\n<p class="back"><a href="/">← all items</a></p>\n'
+                f'<section class="group tickets" aria-labelledby="h-tickets">\n<h2 id="h-tickets">Tickets <span class="count">'
+                f'{len(idx.shown)}</span></h2>\n{body}\n</section>\n')
+
+    def ticket(self, t) -> str:
+        line = (f'<p class="line"><span class="name"><a href="/?ticket={e(t.id)}" aria-label="Show {e(t.id)}\'s items, PRs and worker">'
+                f'{e(t.id)}</a></span>' + (f' <span class="call">{e(t.title)}</span>' if t.title != t.id else ""))
+        if t.when:
+            line += f'<time class="when" data-ts="{f0(t.when)}" data-short datetime="{iso(t.when)}">{e(self.short(t.when))}</time>'
+        line += "</p>"
+        meta = f'<p class="meta"><span class="label">{e(t.state)}</span>'
+        if t.worker:
+            meta += f'<span class="worker">{e(t.worker)} · {e(t.worker_label)}</span>'
+        if t.items:
+            meta += f'<span>{len(t.items)} open item{"s" if len(t.items) > 1 else ""}</span>'
+        if t.url:
+            meta += f'<a class="ticket" href="{u(t.url)}">Linear</a>'
+        meta += "</p>"
+        lines = "".join(self.ticket_pr(p) for p in t.prs)
+        for b in t.branches:
+            lines += (f'<li class="branch"><span class="kind">branch</span> <span class="code">{e(b.name)}</span>'
+                      f'{f" <span>{e(b.repo)}</span>" if b.repo else ""} <span class="state none">no PR yet</span></li>')
+        prs = f'<ul class="ticket-prs" aria-label="Its PRs and branches">{lines}</ul>' if lines else ""
+        return (f'<li id="t-{e(t.id.lower())}" class="item ticket-row has-view" data-search="{e(t.search())}">\n'
+                f'<svg class="icon{" badge" if t.icon in BADGES else ""}" viewBox="-12 -12 24 24" aria-hidden="true"><use href="#i-{e(t.icon)}"/>'
+                f'</svg>\n<div class="body">\n{line}\n{meta}{prs}\n</div>\n</li>')
+
+    def ticket_pr(self, p) -> str:
+        out = (f'<li class="pr-line">{self.pi("git-merge" if p.state == "merged" else "git-pull-request")}<a href="{u(p.url)}">{e(p.text)}</a>'
+               f' <span class="state {e(p.state)}">{e(p.state)}</span>')
+        if p.title:
+            out += f' <span class="title">{e(p.title)}</span>'
+        if p.waits_on:
+            out += f' <span class="waits">waits on {e(p.waits_on)}</span>'
+        if p.state in ("open", "draft") and p.label and not p.split:
+            out += f' <span class="label">{e(p.label)}</span>'
+        if p.state == "draft" and p.checks in CHECKS:
+            out += f' <span class="checks {e(p.checks)}">checks {e(CHECKS[p.checks])}</span>'
+        if p.state == "draft" and p.review:
+            out += f" <span>{e(p.review)}</span>"
+        return out + self.split(p.split) + "</li>"
 
     def item_page(self, fv, scheme, token, boot) -> str:
         return (f"{self.head(fv.ask.name + ' · athena', scheme, token, boot)}\n"
@@ -266,7 +325,8 @@ class Page:
             acts = (f'<div class="acts" data-session="{e(it.session)}"><button type="button" class="pill" data-show-session '
                     f'aria-label="Show it in Rex"><svg class="pi" aria-hidden="true"><use href="#i-external-link"/></svg>Show</button></div>')
         detail = f'<p class="detail" title="{e(it.detail)}">{e(it.detail)}</p>' if it.detail else ""
-        return (f'<li id="{e(it.id)}" class="{cls}" data-search="{e(it.search())}">\n'
+        tickets = f' data-tickets="{e(" ".join(it.tickets))}"' if it.tickets else ""
+        return (f'<li id="{e(it.id)}" class="{cls}" data-search="{e(it.search())}"{tickets}>\n'
                 f'<svg class="{icon_cls}" viewBox="-12 -12 24 24" aria-hidden="true"><use href="#i-{e(it.icon)}"/></svg>\n'
                 f'<div class="body">\n{line}\n<div class="{swap}">{meta}{acts}</div>{self.split(it.split)}{detail}\n</div>\n</li>')
 
@@ -445,9 +505,8 @@ SPRITE = (STATIC.parent / "sprite.svg").read_text().strip()
 
 
 def nav(here="") -> str:
-    """The links to the dash's other pages, beside the lockup: Flame, while its capability is on."""
+    """The links to the dash's other pages, beside the lockup: Tickets, and Flame while its capability is on."""
     from athena.kernel import caps
-    if not caps.get("flame"):
-        return ""
-    current = ' aria-current="page"' if here == "flame" else ""
-    return f'<nav class="pages" aria-label="Pages"><a href="/flame"{current}>Flame</a></nav>\n'
+    pages = [("/tickets", "tickets", "Tickets")] + ([("/flame", "flame", "Flame")] if caps.get("flame") else [])
+    links = "".join(f'<a href="{href}"{" aria-current=" + chr(34) + "page" + chr(34) if here == key else ""}>{name}</a>' for href, key, name in pages)
+    return f'<nav class="pages" aria-label="Pages">{links}</nav>\n'

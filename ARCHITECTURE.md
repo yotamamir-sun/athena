@@ -427,6 +427,15 @@ object; never one with stakes (security, a customer, money, one-way).
 The dashboard's Flame page (`/flame`, `athena/caps/flame/`) shows where time and tokens went, from an index of Claude's
 transcripts that holds their shape and cost, never their text ([docs/flame.md](docs/flame.md)).
 
+The Tickets page (`/tickets`, `athena/caps/dash/tickets.py`) speaks in tickets and PRs: each Linear ticket athena tracks,
+a line per PR with where it stands (an open one with Awaiting review's status split, a stacked one saying "waits on #n"),
+and a line per branch with no PR yet. It reads only what athena records: the ledger's `--linear`, `--title` and branch,
+the PRs in `watch.json`, `run/follow.json` and `history.jsonl`, `stack.json`, and the items. A ticket id comes from
+`--linear`, a Linear link in an item, or a PR title that starts with one; a branch (`you/plt-1234-x`, `plt1234`) or an id
+written in a title or an item counts only for a team prefix one of those has shown, so "UTF-8" is never a ticket. Every
+main screen row carries its tickets (`data-tickets`, by its worker, PR and item); selecting a ticket opens
+`/?ticket=PLT-1234`, where `app.js` shows only those rows under a chip that clears the filter.
+
 **The board** (`athena board`, `athena/caps/board.py`) is a read-only panel in a block beside HQ: a row per worker and
 the tail of each busy worker's screen, redrawn from status. It is for a glance, never for typing.
 
