@@ -70,3 +70,37 @@ tried again next run. `--full` reads everything again in one transaction, so the
 is whole. One index runs at a time: a second one prints `an index is already running` and exits 0. You rarely need to run
 it: opening the Flame page updates an index more than 5 minutes old in the background. `status` prints the index's size, what
 it covers and its last run. [flame.md](flame.md) has the design.
+
+## `athena relaunch <worker>... | hq | --all [--if-idle]`
+
+Restarts a live worker, or HQ, in place: on its own conversation, with its own flags, in its own Rex window. A routing switch
+needs it (router-watch hands athena's sessions to `athena relaunch --if-idle`), and it does what revive does after a Rex restart,
+with revive's own launch-script code.
+
+- **Order.** The names given, each once, HQ last. `--all` is every live worker with a block that revive would bring back, then HQ.
+  One at a time: each new Claude gets up to a minute to come up before the next starts.
+- **Steps.** Once it is quiet: its launch script `run/<name>.sh` made to `--resume` its conversation; a new block split from the
+  old one, in the same window, waiting; `/exit` in the old one; then the go (`run/<name>.relaunch-go`), on which the new block
+  runs the script. The new block goes on record (a ledger `update` with `block`, `window`, `space`; for HQ, `hq.json` with
+  its `session` too) before the old block closes, so `status`, `screen` and the watch follow it. The new block opens before
+  the old Claude exits because a Claude can be its block's own program, whose exit ends the block and, with it, its window.
+- **Busy.** A turn is never cut. Mid-turn, blocked, typed into or with background work: `--if-idle` skips it and says so (exit
+  3); without it, it gets 120s to go quiet, then is skipped. A Claude stuck retrying a refused connection counts as idle: it is
+  interrupted, relaunched, and told to carry on. Quiet is asked again just before `/exit`; while nothing was sent, a busy one
+  keeps its block and the waiting one closes.
+- **No Claude on record.** It goes ahead only when none runs at all: no Claude by its `--name` in `ps`, and its block reporting
+  no program state. A stale pid file with its Claude still running is skipped, so a second Claude never resumes the same
+  conversation.
+- **Cut short.** `/exit` counts as sent only once it is seen to leave the box (or the Claude ends); still in the box after three
+  Enters, it is cleared and the run skips. Once sent, what counts is the Claude ending, however long it takes (up to ten
+  minutes more), and a SIGTERM, SIGHUP or ^C waits until the new block is on record. A Claude still running after that leaves
+  the new block on record, waiting with its keep file (`run/<name>.relaunch-keep`), so it never gives up. A waiting block also
+  starts the launch script by itself once the old Claude has been gone 30s with no go, so a relaunch that dies midway never
+  leaves a worker with no Claude, which the watch would retire.
+- **Records.** Each one's record is read again at its turn, so one retired meanwhile is refused. A name that isn't a worker
+  fails alone, and the rest of the run goes on.
+- **HQ.** `run/athena.pid` is written by the launch script and `hq-start.json` by the new Claude's SessionStart hook; the
+  line says so when they do not agree after a few seconds. HQ then gets its session-start routine, as after a revive. Run from
+  inside a session it relaunches (HQ's own Bash), it detaches first and logs to `logs/relaunch.log`.
+- **Exit code.** 0 all relaunched, 3 some skipped, 1 some refused (retired, no conversation, a launch script that is not its
+  Claude's launch, a block labelled for someone else).
