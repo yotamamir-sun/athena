@@ -159,6 +159,7 @@ class PR:
     base: str = ""
     reviewed_at: float = 0.0
     fetched: float = 0.0  # athena: when GitHub was last asked
+    auto_merge: bool = False  # GitHub shows auto-merge enabled on it
 
 
 @dataclass
@@ -425,7 +426,8 @@ def parse_pr(m) -> Optional[PR]:
     p = PR(number=int(n_(m, "number")), url=s_(m, "url"), title=s_(m, "title"), state=s_(m, "state").upper(),
            draft=truthy(m.get("draft")), review=s_(m, "review").upper(), checks=s_(m, "checks"), comments=int(n_(m, "comments")),
            owner=s_(m, "owner"), head=s_(m, "head"), branch=s_(m, "branch"), base=s_(m, "base"),
-           reviewed_at=_rfc3339(s_(m, "teammate_reviewed_at")), fetched=n_(m, "fetched"))
+           reviewed_at=_rfc3339(s_(m, "teammate_reviewed_at")), fetched=n_(m, "fetched"),
+           auto_merge=m.get("auto_merge") is True)
     mv = o_(m, "move")
     if mv is not None and s_(mv, "label"):
         p.move = Move(label=s_(mv, "label"), kind=s_(mv, "kind"), needs=truthy(mv.get("needs")), athena_merges=mv.get("human_merge") is False)

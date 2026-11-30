@@ -2,6 +2,12 @@
 
 ## 1.0.1
 
+- **Send buttons on the row.** A PR waiting on the human to send it (no reviewer requested; approved in a repo athena
+  merges) shows **Review + post** (`review-post`: HQ requests the repo's reviewer team and posts it in #open-prs, always
+  together) and **Auto-merge** (`auto-merge`, at the head the page showed: HQ marks it ready and turns on auto-merge) on
+  its row. Either can go first and the other stays: Review + post until the PR is posted or has a reviewer requested,
+  Auto-merge until GitHub shows it on, on its Awaiting review pill too. Request review and Post to #open-prs are gone
+  from the page; their queued entries still read. A decision with no rec shows its options (at most two) on its row.
 - **Rex.app.** Rex renamed its app to Rex.app; athena finds it again (falls back to Rex Beta.app).
 - **Retire after a squash merge.** `athena retire <w>` no longer needs `--force` for a worker whose PR was squash-merged:
   when its branch reads as unpushed, retire asks `gh` for the branch's PR, and a PR merged into the default branch at the

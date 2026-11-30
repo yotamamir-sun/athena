@@ -336,6 +336,7 @@ main.addEventListener("click", (e) => {
   if (!acts || pill.matches("a")) return; // Open, Open PR: plain links
   const label = pill.textContent.trim();
   const apr = acts.closest(".apr");
+  const pr = acts.dataset.item?.startsWith("pr:");
   if (pill.hasAttribute("data-reply")) openReply(acts);
   else if (pill.hasAttribute("data-discuss")) answer(acts, { discuss: true }, "athena will bring it up in HQ");
   else if (apr && pill.dataset.option === "dismiss") answer(acts, { option: "dismiss" }, "Dismissed until it changes", true);
@@ -344,9 +345,12 @@ main.addEventListener("click", (e) => {
     answer(acts, { option: "recheck" }, "athena will re-check it");
   } else if (pill.dataset.option === "dismiss") answer(acts, { option: "dismiss" }, "Dismissed");
   else if (pill.dataset.option === "recheck") answer(acts, { option: "recheck" }, "athena will re-check it");
-  else if (pill.dataset.option === "request-review") answer(acts, { option: "request-review" }, "athena will request a review");
-  else if (pill.dataset.option === "post-open-prs") answer(acts, { option: "post-open-prs" }, "athena will post it in #open-prs");
-  // A go names the head this page shows: the server takes it only while the PR is still there.
+  // A PR's sends (a decision's options of the same names are its own, answered below as any option).
+  else if (pr && pill.dataset.option === "review-post")
+    answer(acts, { option: "review-post" }, "athena will request a review and post it in #open-prs");
+  // A go and an auto-merge name the head this page shows: the server takes one only while the PR is still there.
+  else if (pr && pill.dataset.option === "auto-merge")
+    answer(acts, { option: "auto-merge", head: pill.dataset.head }, "athena will mark it ready and turn on auto-merge");
   else if (pill.dataset.option === "go") answer(acts, { option: "go", head: pill.dataset.head }, "Merge go sent to athena");
   else if (pill.dataset.option === "undo-default") answer(acts, { option: "undo-default" }, "athena will take it back", true);
   else if (pill.matches(".rec")) answer(acts, { option: pill.dataset.option }, "Rec taken: athena has it");
@@ -396,7 +400,7 @@ addEventListener("pointercancel", () => ((pressing = false), release()));
 // Tooltips: one element on the body, outside every clipped .swap, .acts and .panel, for the icon-only pills (their
 // aria-label) and anything with a data-tip. Above its pill, below when there is no room, shifted to stay in the window.
 const tip = document.querySelector(".tip");
-const TIPPED = ".acts.options [data-discuss], .acts.options [data-reply], .pill.dismiss, .pill.recheck, [data-tip]";
+const TIPPED = ".acts.options [data-discuss], .acts.options [data-reply], .pill.dismiss, .pill.recheck, .pill.automerge, [data-tip]";
 const EDGE = 8;
 let tipFor = null;
 function showTip(el) {
