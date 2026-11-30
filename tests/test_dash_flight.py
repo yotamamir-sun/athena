@@ -201,3 +201,17 @@ class FlightSplitTest(Case):
         self.assertEqual(reasons(v), {"w-abc-103": "athena",  # it reported done (with a4 on it, next worker): HQ reviews
                                       "w-abc-107": WAIT_IDLE, "ask-a9": "CI", "ask-a12": "athena", "pr-acme-web-909": "#908 merging"})
         self.assertEqual([it.id for it in v.waiting if it.nudge], ["w-abc-107"])
+
+    def test_an_idle_worker_never_reads_working(self):
+        """A live worker's PR says "working" until the worker reports; once the worker is idle, its Waiting row says idle."""
+        s = snap()
+        live(s, "slept", "idle", pr=pr(95, "working", "working"))
+        v = build(s, NOW, "acme")
+        it = row(v.waiting, "slept")
+        self.assertEqual((it.label, it.reason, it.nudge), ("idle", WAIT_IDLE, True))
+
+    def test_only_a_decision_of_yours_counts(self):
+        s = snap()
+        live(s, "slept", "idle")
+        s.asks = [ask("which", "athena", kind="decision", workers=["slept"], snooze_until=NOW + 3600, snoozed_at=NOW - 60)]
+        self.assertEqual(reasons(build(s, NOW, "acme"))["w-slept"], WAIT_IDLE)

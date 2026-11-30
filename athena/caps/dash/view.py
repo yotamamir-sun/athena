@@ -835,7 +835,7 @@ WAITS_ON_STATE = {"done": "athena", "limit": "a usage limit", "": "a worker, sta
 def split_flight(v: View, s: Snapshot, states: Dict[str, str], now: float):
     """In flight as the page shows it: Working, a row a live worker runs right now (its own, or an item's on it), and Waiting,
     every other row, each saying what it waits on."""
-    snoozed = [a for a in s.asks if a.kind == "decision" and a.open() and a.snoozed(now)]
+    snoozed = [a for a in s.asks if a.kind == "decision" and a.next == "you" and a.open() and a.snoozed(now)]
     prs = {}
     if s.watch:
         for p in [ww.pr for ww in s.watch.workers.values()] + list(s.watch.prs.values()):
@@ -848,6 +848,8 @@ def split_flight(v: View, s: Snapshot, states: Dict[str, str], now: float):
             v.working.append(it)
             continue
         it.reason, it.nudge = wait_reason(it, workers, states, snoozed, prs, now)
+        if it.label == "working" and it.id[2:] in states:  # its PR's move says so until it reports: the worker's own state does
+            it.label = state_label(states[it.id[2:]], None)
         v.waiting.append(it)
 
 
