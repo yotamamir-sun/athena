@@ -1,0 +1,68 @@
+{
+  "items": [
+    {
+      "created": 1791498800,
+      "id": "t1",
+      "kind": "decision",
+      "name": "Dark mode scope",
+      "next": "you",
+      "options": [
+        {
+          "id": "settings",
+          "label": "Settings only"
+        },
+        {
+          "id": "app",
+          "label": "Whole app"
+        }
+      ],
+      "rec": "settings",
+      "text": "Ship ABC-203 for the settings page only, or the whole app?",
+      "updated": 1791498800
+    },
+    {
+      "created": 1791497600,
+      "id": "t2",
+      "kind": "request",
+      "name": "Retry docs",
+      "next": "athena",
+      "pr": "acme/docs#12",
+      "text": "Read the retry docs once more before they go out",
+      "updated": 1791497600
+    },
+    {
+      "created": 1791499400,
+      "id": "t3",
+      "kind": "result",
+      "links": [
+        {
+          "title": "the spec",
+          "url": "https://linear.app/acme/issue/ABC-202"
+        }
+      ],
+      "name": "CSV follow-up spec",
+      "next": "you",
+      "text": "The spec for the empty-rows follow-up is written.",
+      "updated": 1791499400
+    },
+    {
+      "created": 1791499700,
+      "id": "t4",
+      "kind": "decision",
+      "name": "Encoding",
+      "next": "you",
+      "options": [
+        {
+          "id": "now",
+          "label": "Now"
+        },
+        {
+          "id": "later",
+          "label": "Next release"
+        }
+      ],
+      "text": "Move every export to UTF-8 now, or with the next release?",
+      "updated": 1791499700
+    }
+  ]
+}

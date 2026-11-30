@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from athena.caps.dash import markdown, page, state, view
+from athena.caps.dash import markdown, page, state, tickets, view
 from athena.caps.dash.state import ASK_ID, PR_KEY_TEXT, UNDO_DEFAULT, Locked, clip, pr_key
 
 TEXT_MAX = 2000  # characters of a reply, as the reply box counts them
@@ -111,6 +111,7 @@ class Server:
         self._mu = threading.Lock()
         self.main = ""
         self.view = view.View()
+        self.tickets = tickets.Index()
         self.version = 0
         self.clients = set()
         self.done = threading.Event()
@@ -137,12 +138,16 @@ class Server:
                 v = view.build(snap, now, self.linear_workspace)
                 if self.athena:
                     _athena_rows(v, snap, now)
+                idx = tickets.build(snap, v, now, self.linear_workspace)
+                tickets.mark(v, idx)
                 html = page.Page(now).main(v)
             except Exception as exc:  # noqa: BLE001: the page stays up
                 print(f"render failed, keeping the last good page: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                 return False
             with self._mu:
-                if without_times(html) == without_times(self.main) and self.version:
+                tickets_changed = without_times(page.Page(now).tickets_main(idx)) != without_times(page.Page(now).tickets_main(self.tickets))
+                self.tickets = idx
+                if without_times(html) == without_times(self.main) and self.version and not tickets_changed:
                     self.view = v  # the same page, but answers are checked against the newest view
                     return False
                 self.main, self.view = html, v
@@ -165,6 +170,10 @@ class Server:
     def snapshot(self):
         with self._mu:
             return self.main, self.view, self.version
+
+    def ticket_index(self) -> tickets.Index:
+        with self._mu:
+            return self.tickets
 
     # The human's answers
 
@@ -623,7 +632,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 _, v, _ = d.snapshot()
-                html = page.Page(d.now()).page(v, self._scheme(query), d.token, d.boot)
+                wanted = tickets.filter_id((query.get("ticket") or [""])[0])
+                ticket = (d.ticket_index().tickets.get(wanted) or tickets.Ticket(id=wanted)) if wanted else None
+                html = page.Page(d.now()).page(v, self._scheme(query), d.token, d.boot, ticket)
+                return self._send(200, html, headers={"Cache-Control": "no-store"})
+            if path == "/tickets":
+                p = page.Page(d.now())
+                idx = d.ticket_index()
+                html = p.tickets_main(idx) if (query.get("fragment") or [""])[0] == "1" else p.tickets_page(idx, self._scheme(query), d.token, d.boot)
                 return self._send(200, html, headers={"Cache-Control": "no-store"})
             if path == "/healthz":
                 _, _, version = d.snapshot()

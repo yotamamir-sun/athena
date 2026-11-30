@@ -289,6 +289,29 @@ main.full { display: block; max-width: 920px; }
 .notices { grid-column: 1 / -1; border-top: 1px solid var(--rule); padding-top: 12px; font-size: 12.5px; color: var(--muted); }
 .notices p { margin: 0 0 2px; }
 
+/* The Tickets view (/tickets): a row per ticket, then a line per PR (with its status split) and per branch with no PR yet. */
+.ticket-prs { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 5px; font-size: 13px; color: var(--muted); }
+.ticket-prs > li { min-width: 0; }
+.ticket-prs .pi { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; }
+.ticket-prs a { color: var(--ink); font-weight: 600; text-decoration: none; }
+.ticket-prs a:hover { text-decoration: underline 1px currentColor; }
+.ticket-prs .split { margin: 3px 0 0 18px; }
+.ticket-prs .kind { font-weight: 600; color: var(--ink); margin-left: 18px; }
+.state { display: inline-block; padding: 0 6px; border: 1px solid var(--rule); border-radius: 9px; font-size: 12px; line-height: 17px; }
+.state.open { color: var(--ink); border-color: var(--muted); }
+.state.merged { color: var(--bg); background: var(--ink); border-color: var(--ink); }
+.state.closed, .state.none { border-style: dashed; }
+.worker { color: var(--ink); }
+/* The main screen filtered to one ticket: a chip above it says which and clears it; a group with none of its rows hides. */
+.ticket-filter { max-width: 1480px; margin: 0 auto 14px; padding-inline: 40px; display: flex; align-items: center; gap: 8px;
+  font-size: 14px; color: var(--muted); }
+.ticket-filter > .pi { width: 15px; height: 15px; }
+.ticket-filter .call { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ticket-filter .clear { margin-left: 6px; }
+main.ticketed :is(section.group, details.group):not(:has(li.item:not([hidden]))) { display: none; }
+main.ticketed .snoozed { display: none; }
+@media (max-width: 760px) { .ticket-filter { padding-inline: 16px; } }
+
 /* Motion: arrivals by a moving edge, never a fade; nothing at all when the reader asks for less. */
 @media (prefers-reduced-motion: no-preference) {
   header::after { animation: draw 1.1s var(--arrive) both; }

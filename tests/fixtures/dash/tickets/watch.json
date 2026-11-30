@@ -1,0 +1,148 @@
+{
+  "prs": {
+    "acme/api#80": {
+      "auto_merge": false,
+      "base": "main",
+      "branch": "you/abc-202-csv-empty",
+      "checks": "failure",
+      "comments": 0,
+      "created": "2026-10-08T09:00:00Z",
+      "draft": false,
+      "head": "0080abcdef12",
+      "move": {
+        "human_merge": true,
+        "kind": "failing",
+        "label": "checks failing",
+        "needs": true
+      },
+      "number": 80,
+      "queued": false,
+      "requested": [],
+      "review": "",
+      "reviews": {},
+      "state": "OPEN",
+      "title": "ABC-202: CSV export skips empty rows",
+      "url": "https://github.com/acme/api/pull/80"
+    },
+    "acme/docs#12": {
+      "auto_merge": false,
+      "base": "main",
+      "branch": "docs/retries",
+      "checks": "success",
+      "comments": 0,
+      "created": "2026-10-08T09:00:00Z",
+      "draft": false,
+      "head": "0012abcdef12",
+      "move": {
+        "human_merge": true,
+        "kind": "unrequested",
+        "label": "no reviewer requested",
+        "needs": true
+      },
+      "number": 12,
+      "queued": false,
+      "requested": [],
+      "review": "",
+      "reviews": {},
+      "state": "OPEN",
+      "title": "[ABC-204] Document the retry schedule",
+      "url": "https://github.com/acme/docs/pull/12"
+    },
+    "acme/web#51": {
+      "auto_merge": false,
+      "base": "you/abc-205-step-1",
+      "branch": "you/abc-205-step-2",
+      "checks": "pending",
+      "comments": 0,
+      "created": "2026-10-08T09:00:00Z",
+      "draft": false,
+      "head": "0051abcdef12",
+      "move": {
+        "human_merge": true,
+        "kind": "awaiting",
+        "label": "awaiting review \u00b7 alex",
+        "needs": false
+      },
+      "number": 51,
+      "owner": "abc-205",
+      "queued": false,
+      "requested": [
+        "alex"
+      ],
+      "review": "",
+      "reviews": {},
+      "state": "OPEN",
+      "title": "Billing export, step 2: email the link",
+      "url": "https://github.com/acme/web/pull/51"
+    }
+  },
+  "ts": 1791499970,
+  "workers": {
+    "abc-201": {
+      "pr": {
+        "auto_merge": true,
+        "base": "main",
+        "branch": "you/abc-201-sign-in",
+        "checks": "success",
+        "comments": 0,
+        "created": "2026-10-08T09:00:00Z",
+        "draft": false,
+        "head": "0041abcdef12",
+        "move": {
+          "human_merge": true,
+          "kind": "awaiting",
+          "label": "awaiting review \u00b7 alex",
+          "needs": false
+        },
+        "number": 41,
+        "queued": false,
+        "requested": [
+          "alex"
+        ],
+        "review": "",
+        "reviews": {},
+        "state": "OPEN",
+        "title": "Sign-in remembers the last workspace",
+        "url": "https://github.com/acme/web/pull/41"
+      },
+      "state": "idle"
+    },
+    "abc-203": {
+      "pr": null,
+      "state": "working"
+    },
+    "abc-205": {
+      "pr": {
+        "auto_merge": false,
+        "base": "main",
+        "branch": "you/abc-205-step-1",
+        "checks": "success",
+        "comments": 0,
+        "created": "2026-10-08T09:00:00Z",
+        "draft": false,
+        "head": "0050abcdef12",
+        "move": {
+          "human_merge": true,
+          "kind": "awaiting",
+          "label": "awaiting review \u00b7 alex",
+          "needs": false
+        },
+        "number": 50,
+        "queued": false,
+        "requested": [
+          "alex"
+        ],
+        "review": "",
+        "reviews": {},
+        "state": "OPEN",
+        "title": "Billing export, step 1: CSV writer",
+        "url": "https://github.com/acme/web/pull/50"
+      },
+      "state": "idle"
+    },
+    "athena-tickets": {
+      "pr": null,
+      "state": "working"
+    }
+  }
+}

@@ -1,8 +1,10 @@
 // Live updates: the server pushes a new <main> over Server-Sent Events whenever athena's state files change. An item's
-// full view (/item/<id>) fetches its own <main> again on each push; the search page (/items) keeps its own.
+// full view (/item/<id>) and the Tickets view (/tickets) fetch their own <main> again on each push; the search page
+// (/items) keeps its own.
 const main = document.querySelector("main");
 const fullItem = main.matches(".full[data-item]") ? main.dataset.item : "";
-const searchPage = main.matches(".full:not([data-item])");
+const ticketsPage = main.matches('[data-view="tickets"]');
+const searchPage = main.matches(".full:not([data-item]):not([data-view])");
 const motion = matchMedia("(prefers-reduced-motion: no-preference)");
 
 function ago(ts) {
@@ -425,24 +427,30 @@ document.addEventListener("focusout", () => setTimeout(() => tipFor && !tipFor.m
 addEventListener("scroll", hideTip, true);
 addEventListener("resize", hideTip);
 
+// The ticket filter (/?ticket=PLT-1234, from the Tickets view): only the rows whose data-tickets names it, under a chip
+// that clears it. It holds across pushes, and goes with the search below.
+const ticket = document.querySelector(".ticket-filter")?.dataset.ticket || "";
 // The header's filter, on the main page: typing in Search items hides every row whose
 // data-search (its name, title, PR, repo, ticket and workers) lacks one of the words, case-insensitively, as you type;
 // a fold with a match opens while it is on. Escape or an empty box shows them all again. Enter opens the full search
 // (/items), which also finds resolved and archived items.
 const search = document.querySelector(".search input");
 function filter() {
-  if (fullItem || searchPage || !search) return;
+  if (fullItem || searchPage || ticketsPage || !search) return;
   const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
   for (const el of main.querySelectorAll("li.item[data-search]")) {
     const hay = [el, ...el.querySelectorAll("[data-search]")].map((n) => n.dataset.search || "").join(" ");
-    el.hidden = !words.every((w) => hay.includes(w));
+    const mine = !ticket || (el.dataset.tickets || "").split(" ").includes(ticket);
+    el.hidden = !mine || !words.every((w) => hay.includes(w));
   }
-  main.classList.toggle("filtering", words.length > 0);
+  const on = words.length > 0 || !!ticket;
+  main.classList.toggle("filtering", on);
+  main.classList.toggle("ticketed", !!ticket);
   for (const d of main.querySelectorAll("details")) {
-    if (words.length && !d.open && d.querySelector("li.item[data-search]:not([hidden])")) {
+    if (on && !d.open && d.querySelector("li.item[data-search]:not([hidden])")) {
       d.open = true;
       d.dataset.filtered = "";
-    } else if (!words.length && d.hasAttribute("data-filtered")) {
+    } else if (!on && d.hasAttribute("data-filtered")) {
       d.open = false;
       delete d.dataset.filtered;
     }
@@ -468,7 +476,7 @@ async function refresh() {
 }
 // The search page's results are its own: a push of the main page's <main> would replace them (and did, at once, since
 // the stream sends the current page as soon as it connects).
-events.addEventListener("main", (e) => (fullItem ? refresh() : searchPage ? null : render(e.data)));
+events.addEventListener("main", (e) => (fullItem || ticketsPage ? refresh() : searchPage ? null : render(e.data)));
 events.onopen = () => document.body.classList.remove("offline");
 events.onerror = () => document.body.classList.add("offline");
 setInterval(tick, 30000);
