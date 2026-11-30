@@ -1129,7 +1129,7 @@ class OpenPRs(DashCase):
     def test_a_posted_pill_is_not_rechecking_while_its_post_is_queued(self):
         p = awaiting_pr(20, "main", "no reviewer requested", "unrequested", True)
         s = posted_snapshot(["acme/web#20"], p)
-        s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="post-open-prs", status="queued")]
+        s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="review-post", status="queued")]
         v = build(s, FIXTURE_NOW, "acme")
         self.assertTrue(len(v.awaiting) == 1 and not v.awaiting[0].rechecking and v.awaiting[0].actions.recheck, v.awaiting)
         s.actions[0].option = "recheck"

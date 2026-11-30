@@ -549,7 +549,7 @@ PR_OPTIONS = {"recheck": {"id": "recheck", "label": "Re-check and fix", "do": "r
               "post-open-prs": {"id": "post-open-prs", "label": "Post to #open-prs", "do": "reply"}}
 SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
              "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
-SENDS = {"review-post", "auto-merge"}  # either may be queued while the other is, as the dash's view.clashes
+HOLDS = {"go", "request-review", "post-open-prs"}  # one at a time, as the dash's view.clashes; the rest wait only on themselves
 HEADED = {"go": "go-without-head", "auto-merge": "auto-merge-without-head"}  # answers bound to a PR head; without one, nothing to do
 _PILL = re.compile(r"^pr:([a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100})#([1-9][0-9]{0,9})$")
 _HEAD = re.compile(r"^[0-9a-f]{7,40}$")
@@ -557,7 +557,7 @@ _HEAD = re.compile(r"^[0-9a-f]{7,40}$")
 
 def answer(item_id, now=None, hides=True, **fields) -> dict:
     """An answer from the page: queued for HQ, as the human or a default that applied gave it. As the old dash: an item whose answer hides
-    it takes one at a time, and so does a PR's button (Re-check, Merge), but Review + post and Auto-merge each leave the other; a
+    it takes one at a time; a PR's Re-check, Review + post and Auto-merge each wait only on themselves, a Merge on any of them; a
     worker's row or a Discuss takes any number. An answer stuck past STUCK_AFTER takes a new one."""
     now = time.time() if now is None else now
     with store.locked("ask.lock"):
@@ -574,7 +574,7 @@ def answer(item_id, now=None, hides=True, **fields) -> dict:
 
 
 def _clashes(a, b) -> bool:
-    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a not in SENDS or b not in SENDS)
+    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a in HOLDS or b in HOLDS)
 
 
 def undo(seq, now=None) -> bool:

@@ -704,6 +704,7 @@ class DashButtons(Case):
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 202)
         self.assertEqual(self.queued(), {"item": "pr:o/r#41", "status": "queued", "option": "auto-merge", "head": "abcdef1234567"})
         self.assertEqual(self.row_buttons(), "recheck dismiss", "auto-merge sent from the pill")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "recheck"})[0], 202, "and its Re-check is still taken")
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422, "already posted")
 
     def test_with_a_reviewer_requested_review_post_goes(self):

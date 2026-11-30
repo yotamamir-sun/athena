@@ -31,7 +31,7 @@ PILL_ITEM = "pr:"
 # replaced them still shows as sent.
 SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
              "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
-SENDS = {"review-post", "auto-merge"}  # the two ways the human sends a PR: either may be queued while the other is
+HOLDS = {"go", "request-review", "post-open-prs"}  # one at a time: while one is queued, no other button answer for the PR
 DOCTOR_FIX = "Install its service to run it every minute: athena services install. To check once now: athena doctor --fix."
 
 
@@ -516,9 +516,9 @@ def pr_actions(it: Item, m) -> Actions:
 
 
 def clashes(a: str, b: str) -> bool:
-    """Whether a PR's button answer b waits while a is queued for it: one at a time, but Review + post and Auto-merge each leave the
-    other offered."""
-    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a not in SENDS or b not in SENDS)
+    """Whether a PR's button answer b waits while a is queued for it. Review + post, Auto-merge and Re-check each wait only on
+    themselves, so a click on one leaves the others offered; a Merge go (or an answer from before Review + post) holds them all."""
+    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a in HOLDS or b in HOLDS)
 
 
 BUTTONS = {"review-post": "review_post", "auto-merge": "auto_merge", "recheck": "recheck", "go": "go"}
@@ -539,8 +539,9 @@ def mark_sent(v: View, actions, now: float):
                 if any(clashes(q, option) for q in sent[a.item]):
                     setattr(a, attr, False)
     for p in v.pills.values():
-        if p.actions.auto_merge and any(clashes(q, "auto-merge") for q in sent.get(p.actions.item, [])):
-            p.actions.auto_merge = False
+        for option, attr in (("auto-merge", "auto_merge"), ("recheck", "recheck")):
+            if getattr(p.actions, attr) and any(clashes(q, option) and q != "recheck" for q in sent.get(p.actions.item, [])):
+                setattr(p.actions, attr, False)  # a queued re-check shows as re-checking… instead (stack_awaiting)
 
 
 def place_live(v: View, it: Item, w, hook: Hook, state: str, pr):
