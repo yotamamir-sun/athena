@@ -81,7 +81,15 @@ class Backend(Base):
         return Place(space, block, window)
 
     def split(self, place, cwd, argv, label, ratio=50):
-        return self.new_window(place.space, cwd, argv, label, label)
+        """As Rex: a new block beside the given one, in its window."""
+        data = _load()
+        old = self._b(data, place)
+        data["n"] += 1
+        block = f"b{data['n']}"
+        data["spaces"][place.space]["blocks"][block] = {"label": label, "cwd": str(cwd), "argv": argv, "screen": "", "status": None,
+                                                        "window": old.get("window")}
+        _save(data)
+        return Place(place.space, block)
 
     def spaces(self):
         data = _load()

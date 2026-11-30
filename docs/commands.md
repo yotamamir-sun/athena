@@ -70,3 +70,25 @@ tried again next run. `--full` reads everything again in one transaction, so the
 is whole. One index runs at a time: a second one prints `an index is already running` and exits 0. You rarely need to run
 it: opening the Flame page updates an index more than 5 minutes old in the background. `status` prints the index's size, what
 it covers and its last run. [flame.md](flame.md) has the design.
+
+## `athena relaunch <worker>... | hq | --all [--if-idle]`
+
+Restarts a live worker, or HQ, in place: on its own conversation, with its own flags, in its own Rex window. A routing switch
+needs it (router-watch hands athena's sessions to `athena relaunch --if-idle`), and it does what revive does after a Rex restart,
+with revive's own launch-script code.
+
+- **Order.** The names given, each once, HQ last. `--all` is every live worker with a block that revive would bring back, then HQ.
+  One at a time: each new Claude gets up to a minute to come up before the next starts.
+- **Steps.** Once it is quiet: its launch script `run/<name>.sh` made to `--resume` its conversation; a new block split from the
+  old one, in the same window, waiting; `/exit` in the old one; then the go (`run/<name>.relaunch-go`), on which the new block
+  runs the script. The new block goes on record (a ledger `update` with `block`, `window`, `space`; for HQ, `hq.json` with
+  its `session` too) before the old block closes, so `status`, `screen` and the watch follow it. The new block opens before
+  the old Claude exits because a Claude can be its block's own program, whose exit ends the block and, with it, its window.
+- **Busy.** A turn is never cut. Mid-turn, blocked, typed into or with background work: `--if-idle` skips it and says so (exit
+  3); without it, it gets 120s to go quiet, then is skipped. A Claude stuck retrying a refused connection counts as idle: it is
+  interrupted, relaunched, and told to carry on. One that does not exit keeps its block, and the waiting one closes.
+- **HQ.** `run/athena.pid` is written by the launch script and `hq-start.json` by the new Claude's SessionStart hook; the
+  line says so when they do not agree after a few seconds. HQ then gets its session-start routine, as after a revive. Run from
+  inside a session it relaunches (HQ's own Bash), it detaches first and logs to `logs/relaunch.log`.
+- **Exit code.** 0 all relaunched, 3 some skipped, 1 some refused (retired, no conversation, a launch script that is not its
+  Claude's launch, a block labelled for someone else).
