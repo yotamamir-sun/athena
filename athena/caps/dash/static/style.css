@@ -65,8 +65,8 @@ header::after { content: ""; position: absolute; left: 40px; right: 40px; bottom
 .status { display: none; margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--ink); }
 body.offline .status { display: block; }
 
-/* Two columns: what is yours (Needs you, Ready for you) and what is someone else's move (Awaiting review, In flight,
-   Done today). One column on a phone, yours first. */
+/* Two columns: what is yours (Needs you, Ready for you) and what is someone else's move (Awaiting review, Working,
+   Waiting, Done today). One column on a phone, yours first. */
 main {
   display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 0 64px; align-items: start;
   padding-top: 30px; padding-bottom: 56px;
@@ -202,9 +202,11 @@ a.pill { text-decoration: none; } /* Open PR: a link, drawn as its row's other p
 .undo:disabled { opacity: .5; cursor: default; }
 .undo:focus-visible { outline: 2px solid var(--bg); outline-offset: 2px; }
 
-/* Awaiting review: a full row per PR that waits on a teammate, as In flight's, with a status split under its label line:
-   each part a small check (done), clock (not yet) or cross (holds it back) with its words. */
+/* Awaiting review: a full row per PR that waits on a teammate, as Waiting's, with a status split under its label line:
+   each part a small check (done), clock (not yet) or cross (holds it back) with its words. A Waiting row says what it waits
+   on; one that waits on an idle worker, which HQ usually owes a nudge, stands out. */
 .waits { color: var(--ink); }
+.waits.nudge { color: var(--thread); font-weight: 600; }
 .split { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); }
 .split > li { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .split .pi { width: 12px; height: 12px; }

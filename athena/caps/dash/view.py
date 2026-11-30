@@ -1,5 +1,6 @@
 """The snapshot sorted into the page's groups, as the old athena dash built them (its dash/view.go, awaiting.go and items.go):
-Needs you, Ready for you, Awaiting review, In flight, Done today. Pure over the snapshot and the time."""
+Needs you, Ready for you, Awaiting review, In flight (shown as Working and Waiting), Done today. Pure over the snapshot and the
+time."""
 import html
 import re
 import time
@@ -131,6 +132,10 @@ class Item:
     rank: int = 0
     posted: bool = False
     waits_on: str = ""  # "#n": the open PR this one is stacked on
+    next: str = ""  # an item's whose move it is, on its own row or the worker row it names
+    workers: List[str] = field(default_factory=list)  # an item's workers
+    reason: str = ""  # a Waiting row's: what it waits on
+    nudge: bool = False  # it waits on an idle or exited worker: HQ usually owes it a nudge
     split: List[Part] = field(default_factory=list)  # an Awaiting review row's: where it stands in sending and merging
     tickets: List[str] = field(default_factory=list)  # the tickets it belongs to (caps/dash/tickets.py), for the ticket filter
 
@@ -167,7 +172,9 @@ class View:
     awaiting: List[Item] = field(default_factory=list)
     needs_you: List[Item] = field(default_factory=list)
     ready: List[Item] = field(default_factory=list)
-    in_progress: List[Item] = field(default_factory=list)
+    in_progress: List[Item] = field(default_factory=list)  # In flight: every row of Working and Waiting, as one list
+    working: List[Item] = field(default_factory=list)  # a worker runs it right now
+    waiting: List[Item] = field(default_factory=list)  # nobody does: each row says what it waits on
     done: List[Item] = field(default_factory=list)
     sessions: List[Item] = field(default_factory=list)  # athena: its Rex sessions, kept by the human
     snoozed: int = 0
@@ -200,6 +207,7 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
     review_requests = s.watch.review_requests if s.watch else []
     followed_stale = watch_ts if now - watch_ts > STALE_AFTER else 0.0
     owned = {p.owner: p for p in followed_prs.values() if p.owner}
+    states = {}  # each live worker's state, as its row says it
     shown = set()
     retired = []
     for w in s.workers:
@@ -227,6 +235,7 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
             state = "working" if hook.background and hook.state in ("idle", "idle-unreported") else hook.state  # its background work runs
             if state in ("", "unknown", "starting") and ww is not None and ww.state in ("blocked", "working", "idle", "done"):
                 state = ww.state
+            states[w.name] = state
             place_live(v, it, w, hook, state, pr)
         elif w.state == "retired":
             if now - w.updated > DONE_WINDOW:
@@ -280,10 +289,11 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
     place_awaiting(v, s, rechecks(s.actions), now)
     place_items(v, s, now)
     mark_sent(v, s.actions, now)
+    split_flight(v, s, states, now)
     for it in v.needs_you:
         it.rank = need_rank(it, now)
     v.needs_you.sort(key=lambda it: (it.rank, it.due if it.rank == 0 else -it.when))
-    for group in (v.ready, v.in_progress, v.done):
+    for group in (v.ready, v.in_progress, v.working, v.waiting, v.done):
         group.sort(key=lambda it: -it.when)
     v.done = v.done[:DONE_MAX]
     v.health = health_view(s.health, now)
@@ -346,7 +356,8 @@ def place_items(v: View, s: Snapshot, now: float):
     for a in s.asks:
         title, _ = a.title()
         it = Item(id="ask-" + a.id, name=a.name or "Untitled item", href="/item/" + a.id, call=inline(without_name(title, a.name)),
-                  icon="note", label=kind_label(a), when=a.created, due=a.due, item=a.id, finds=[a.text, a.pr] + list(a.workers))
+                  icon="note", label=kind_label(a), when=a.created, due=a.due, item=a.id, finds=[a.text, a.pr] + list(a.workers),
+                  next=a.next, workers=list(a.workers))
         if a.pr:
             it.pr = PRView(url="https://github.com/" + a.pr.replace("#", "/pull/", 1), text=f"#{pr_number_of(a.pr)}")
         acts = Actions(item=a.id, options=list(a.options), open=it.href)
@@ -398,7 +409,7 @@ def place_items(v: View, s: Snapshot, now: float):
             if row is not None:
                 if not row.title:
                     row.title = row.name
-                row.name, row.href, row.item = it.name, it.href, a.id
+                row.name, row.href, row.item, row.next = it.name, it.href, a.id, a.next
                 row.finds += it.finds
                 if not row.ticket:
                     row.ticket = row.id[2:].upper() if row.id.startswith("w-") else row.id.upper()
@@ -812,6 +823,73 @@ def closed_prs(s: Snapshot) -> set:
             if p is not None and p.state == "CLOSED":
                 out.add(pr_key(p.url))
     return out
+
+
+WAIT_IDLE = "a worker, idle"
+# What a Waiting item waits on, by its next. A worker's is its worker's state (wait_reason).
+WAITS_ON_NEXT = {"athena": "athena", "colleague": "a colleague", "customer": "a customer", "reviewer": "a teammate's review", "ci": "CI"}
+WAITS_ON_STATE = {"done": "athena", "limit": "a usage limit", "": "a worker, starting", "unknown": "a worker, starting",
+                  "starting": "a worker, starting"}
+
+
+def split_flight(v: View, s: Snapshot, states: Dict[str, str], now: float):
+    """In flight as the page shows it: Working, a row a live worker runs right now (its own, or an item's on it), and Waiting,
+    every other row, each saying what it waits on."""
+    snoozed = [a for a in s.asks if a.kind == "decision" and a.next == "you" and a.open() and a.snoozed(now)]
+    prs = {}
+    if s.watch:
+        for p in [ww.pr for ww in s.watch.workers.values()] + list(s.watch.prs.values()):
+            if p is not None and pr_key(p.url):
+                prs.setdefault(pr_key(p.url), p)
+    v.working, v.waiting = [], []
+    for it in v.in_progress:
+        workers = row_workers(it)
+        if any(states.get(w) == "working" for w in workers):
+            v.working.append(it)
+            continue
+        it.reason, it.nudge = wait_reason(it, workers, states, snoozed, prs, now)
+        if it.label == "working" and it.id[2:] in states:  # its PR's move says so until it reports: the worker's own state does
+            it.label = state_label(states[it.id[2:]], None)
+        v.waiting.append(it)
+
+
+def row_workers(it: Item) -> List[str]:
+    """The workers a row stands for: a worker row's own, and an item's."""
+    own = [it.id[2:]] if it.id.startswith("w-") else []
+    return own + [w for w in it.workers if w not in own]
+
+
+def wait_reason(it: Item, workers, states, snoozed, prs, now: float):
+    """(what a Waiting row waits on, whether HQ owes a worker a nudge), from what athena knows, first match first: a decision of the
+    human's it is tied to and they snoozed, its registered prerequisite, its PR, its item's next, its worker's state."""
+    key = pr_key(it.raw_pr.url) if it.raw_pr is not None else pr_key(it.pr.url) if it.pr is not None else ""
+    for d in snoozed:
+        if key and d.pr.lower() == key or set(d.workers) & set(workers):
+            from athena.caps.dash.page import at
+            return "a decision of yours, snoozed until " + at(unix_local(d.snooze_until), unix_local(now)), False
+    if it.waits_on:
+        return it.waits_on + " merging", False
+    p = it.raw_pr or prs.get(key)
+    if p is not None and p.state == "OPEN":
+        kind = p.move.kind if p.move is not None else ""
+        approved = p.review == "APPROVED"
+        if kind == "queued" or p.queued or p.auto_merge and approved:
+            return "the merge queue", False
+        if kind == "pending" or p.checks == "pending":
+            return "CI", False
+        if kind == "awaiting" or p.requested and not p.draft and not approved:
+            return "a teammate's review", False
+        if kind == "reviewing":
+            return "athena", False
+    if it.next in WAITS_ON_NEXT:
+        return WAITS_ON_NEXT[it.next], False
+    live = [w for w in workers if w in states]
+    if it.next == "worker" or live:
+        state = states.get(live[0], "") if live else "exited"
+        if state in WAITS_ON_STATE:
+            return WAITS_ON_STATE[state], False
+        return WAIT_IDLE, True  # idle, stopped without a report, exited, or no longer live
+    return "its author", False
 
 
 def repo_of(key: str) -> str:

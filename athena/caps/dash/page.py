@@ -237,7 +237,8 @@ class Page:
         out.append('\n</div>\n<div class="col others">\n')
         if v.awaiting:
             out.append(self.group("awaiting", "Awaiting review", v.awaiting, "") + "\n")
-        out.append("\n" + self.group("progress", "In flight", v.in_progress, "Nothing in flight.") + "\n")
+        out.append("\n" + self.group("working", "Working", v.working, "Nobody is working.") + "\n")
+        out.append("\n" + self.group("waiting", "Waiting", v.waiting, "Nothing waits on anyone.") + "\n")
         if v.done:
             out.append('<details class="group done" data-fold="done" aria-labelledby="h-done"><summary><h2 id="h-done">Done today '
                        f'<span class="count">{len(v.done)}</span></h2></summary>\n<ul>{"".join(self.item(it) for it in v.done)}</ul></details>')
@@ -294,7 +295,9 @@ class Page:
         elif it.session:
             swap += " has-acts"
         meta = f'<p class="meta"><span class="label">{e(it.label)}</span>'
-        if it.waits_on:
+        if it.reason:
+            meta += f'<span class="waits{" nudge" if it.nudge else ""}">waits on {e(it.reason)}</span>'
+        elif it.waits_on:
             meta += f'<span class="waits">waits on {e(it.waits_on)}</span>'
         if it.auto_at:
             meta += f'<span class="auto">athena takes the rec at {e(self.at(it.auto_at))}</span>'

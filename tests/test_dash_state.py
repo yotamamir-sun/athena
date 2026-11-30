@@ -797,8 +797,8 @@ class DashAwaiting(DashCase):
         self.assertNotIn("+1", section)
         for gone in ("apr", "stack", "behind"):
             self.assertNotIn(gone, section)
-        # The same row markup as In flight's: one item() for both.
-        flight = between(html, '<section class="group progress"', "</section>")
+        # The same row markup as Waiting's: one item() for both.
+        flight = between(html, '<section class="group waiting"', "</section>")
         self.assertTrue(flight.count('<li id="') == 0 or '<div class="body">' in flight, flight)
 
     def test_the_status_split(self):
@@ -842,7 +842,7 @@ class DashAwaiting(DashCase):
 
     def test_a_pr_waiting_on_its_registered_prerequisite_never_needs_you(self):
         """#11860 sat in Needs you as "no reviewer requested" while #11861, registered before it, was open. Whatever its review
-        state, it shows in In flight saying what it waits on; once the prerequisite merges it is the human's again."""
+        state, it shows in Waiting saying what it waits on; once the prerequisite merges it is the human's again."""
         # stack.json holds the human's chain beside a colleague's, in one repo.
         chains = state.parse_stacks({"stacks": [{"repo": "acme/web", "prs": [11224, 11885]}, {"repo": "acme/web", "prs": [11861, 11860, 11982]}]})
         self.assertEqual([(c.repo, c.prs) for c in chains], [("acme/web", [11224, 11885]), ("acme/web", [11861, 11860, 11982])])
@@ -854,8 +854,8 @@ class DashAwaiting(DashCase):
             it = find(v.in_progress, "web")
             self.assertTrue(v.needs_you == [] and row_keys(v.in_progress) == "acme/web#11860<11861" and it.label == label and
                             it.actions is None and not it.badge, f"{kind}: needs {v.needs_you}, in progress {v.in_progress}")
-            self.assertIn('<span class="waits">waits on #11861</span>', page.Page(FIXTURE_NOW).item(it))
-            # A live worker's row keeps what its In flight row offers: Discuss and Reply.
+            self.assertIn('<span class="waits">waits on #11861 merging</span>', page.Page(FIXTURE_NOW).item(it))
+            # A live worker's row keeps what its Waiting row offers: Discuss and Reply.
             w = snapshot_of(awaiting_pr(11861, "main", AWAITING_ALEX, "awaiting", False))
             w.stacks, w.workers, w.hooks["abc-7"] = s.stacks, [Worker(name="abc-7", state="live", branch="b11860")], Hook(state="idle")
             mine = awaiting_pr(11860, "main", label, kind, True)
@@ -863,7 +863,7 @@ class DashAwaiting(DashCase):
             row = find(build(w, FIXTURE_NOW, "acme").in_progress, "abc-7")
             if row.id:
                 self.assertTrue(row.waits_on == "#11861" and row.actions.discuss and row.actions.reply and row.actions.item == "w-abc-7", row)
-            # A retired worker's row offers nothing In flight, as before.
+            # A retired worker's row offers nothing in Waiting, as before.
             r = snapshot_of(awaiting_pr(11861, "main", AWAITING_ALEX, "awaiting", False), awaiting_pr(11860, "main", label, kind, True))
             r.stacks, r.watch.prs["acme/web#11860"].owner = s.stacks, "abc-8"
             r.workers = [Worker(name="abc-8", state="retired", updated=FIXTURE_NOW - 600)]

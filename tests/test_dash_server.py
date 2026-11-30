@@ -592,7 +592,9 @@ class ServerTest(DashCase):
             '<details class="more" data-fold="needs"><summary>6 more</summary>',  # newest first: the default (a1) shows above the fold
             '<span class="auto">athena takes the rec at ',
             '<h2 id="h-ready">Ready for you <span class="count">2</span></h2>',
-            '<h2 id="h-progress">In flight <span class="count">7</span></h2>',
+            '<h2 id="h-working">Working <span class="count">2</span></h2>',
+            '<h2 id="h-waiting">Waiting <span class="count">5</span></h2>',
+            '<span class="waits nudge">waits on a worker, idle</span>',  # abc-107, idle with nothing to wait on
             '<details class="group done" data-fold="done" aria-labelledby="h-done"><summary><h2 id="h-done">Done today <span class="count">2</span></h2></summary>',
             '<p class="snoozed">1 snoozed',
             '<a class="ticket" href="https://linear.app/acme/issue/ABC-108">ABC-108</a>',
@@ -646,7 +648,7 @@ class ServerTest(DashCase):
         self.assertEqual(r.headers.get("Content-Type"), "text/event-stream")
         self.assertEqual(read_event(r), srv.boot, "the stream opens with its start id")
         first = read_event(r)
-        self.assertTrue('id="w-abc-101"' in first and "In flight" in first, f"first event is not the page: {first[:200]}")
+        self.assertTrue('id="w-abc-101"' in first and "Working" in first, f"first event is not the page: {first[:200]}")
         write(d / "workers" / "abc-101.json",
               '{"name": "abc-101", "state": "blocked", "summary": "Claude needs your permission to use Write", "ts": 1791500000}')
         got = []
@@ -656,7 +658,7 @@ class ServerTest(DashCase):
         self.assertTrue(got, "no update within 2 s")
         body = got[0]
         self.assertIn("Claude needs your permission to use Write", body, f"update lacks the change: {body[:300]}")
-        needs = body[:body.index('id="h-progress"')]
+        needs = body[:body.index('id="h-working"')]
         self.assertIn('id="w-abc-101"', needs, "abc-101 did not move to Needs you")
 
     def test_unchanged_state_is_not_pushed_again(self):

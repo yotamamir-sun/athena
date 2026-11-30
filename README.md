@@ -64,7 +64,8 @@ The dashboard (`athena dash open`) is your inbox for the whole fleet:
 
 - **Needs you:** decisions, each with HQ's recommendation and a one-click answer, and permission requests and merges waiting on you.
 - **Ready for you:** results and reports to read.
-- **In flight:** every worker and what it is doing now.
+- **Working:** each worker running right now, and what it is doing.
+- **Waiting:** everything else nobody is working on, each saying what it waits on: a teammate's review, the merge queue, a PR it is stacked on, a colleague, CI, athena, a decision you snoozed, or an idle worker (flagged: HQ usually owes it a nudge).
 - **Awaiting review:** pull requests waiting on a teammate's review, each split by where it stands: reviewers, #open-prs, auto-merge, merge queue, approvals, checks.
 - **Done today:** what was settled.
 

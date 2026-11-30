@@ -406,7 +406,14 @@ human does on it: `actions.jsonl`, `needs-you.json` (Done, Snooze, Reopen) and `
 - **Ready for you:** results and reports to read.
 - **Awaiting review:** PRs waiting on a teammate, a row each with its status split (reviewers, posted, auto-merge,
   merge queue, approvals, checks); a stacked PR says which open PR it waits on.
-- **In flight:** every worker and what it is doing.
+- **Working:** a row a live worker runs right now (`working`, or `working (background)`), its own or an item's on it, with
+  the worker's latest one-line status.
+- **Waiting:** every other row nobody works on, each saying what it waits on, first match first: a decision of the human's
+  it is tied to (same worker or PR) that is snoozed ("a decision of yours, snoozed until <time>"), its open prerequisite
+  ("#n merging"), its PR ("the merge queue": queued, or auto-merge on and approved; "CI": checks pending; "a teammate's
+  review": reviewers requested; "athena": HQ's review), its item's `next` ("athena", "a colleague", "a customer", "a
+  teammate's review", "CI"), then its worker's state ("athena" once it reported done, "a usage limit", "a worker,
+  starting", or "a worker, idle" for one idle or exited, flagged because HQ usually owes it a nudge).
 - **Done today:** what settled in the last 24 hours.
 
 The page updates itself over server-sent events. It answers only to its own host names on loopback, sends a strict
