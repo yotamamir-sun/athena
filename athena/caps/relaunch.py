@@ -17,9 +17,11 @@ A worker mid-turn is never cut: `--if-idle` skips it and says so (exit 3), else 
 relay that is gone counts as idle: its turn is interrupted, as nothing comes of it, and it is told to carry on once back. A Claude
 started from inside one of the sessions it relaunches would end with it, so that call detaches first, as `hq rotate` does.
 """
+import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -40,9 +42,14 @@ STUCK = re.compile(r"(?:Connection refused|ECONNREFUSED|ECONNRESET|socket hang u
 CARRY_ON = ("athena relaunched you on this conversation (the model routing changed) while a request kept failing to reach its "
             "relay: carry on where you left off.")
 RELAUNCHED, SKIPPED, FAILED = "relaunched", "skipped", "failed"
-GO_WAIT = 600  # half-seconds a new block waits for its go before it gives up: a relaunch that died midway leaves no Claude waiting
-# The new block's program until the go: $1 the go file, $2 the launch script, which it becomes.
-WAITER = f'i=0; while [ ! -e "$1" ]; do i=$((i+1)); [ "$i" -gt {GO_WAIT} ] && exit 1; sleep 0.5; done; rm -f "$1"; exec /bin/sh "$2"'
+EXIT_LINGER = 600.0  # seconds more a Claude sent /exit gets to end, past EXIT_GRACE
+GO_WAIT = 3000  # half-seconds a new block waits for its go while the old Claude still runs, then gives up: nothing to start for
+SELF_GO = 60  # half-seconds after the old Claude is gone with no go yet (the relaunch died, or gave up waiting) before it starts anyway
+# The new block's program until the go: $1 the go file, $2 the launch script, which it becomes, $3 the old Claude's pid or "". The
+# go is athena's; the old Claude long gone with none is the fallback, so a relaunch cut short never leaves the worker with no Claude.
+WAITER = (f'i=0; g=0; while [ ! -e "$1" ]; do if [ -n "$3" ] && ! kill -0 "$3" 2>/dev/null; then g=$((g+1)); '
+          f'[ "$g" -gt {SELF_GO} ] && break; else i=$((i+1)); [ "$i" -gt {GO_WAIT} ] && exit 1; fi; sleep 0.5; done; '
+          'rm -f "$1"; exec /bin/sh "$2"')
 
 Target = namedtuple("Target", "name kind record")  # kind: plan.Kind
 Outcome = namedtuple("Outcome", "name outcome detail place", defaults=("", None))
@@ -65,35 +72,36 @@ def is_hq(name) -> bool:
     return bool(hq) and name in ("hq", hq.name())
 
 
-def _worker_target(name) -> Target:
+def _current(name, kind) -> Target:
+    """Its record as it is now. Read again at its turn, as revive does: a run of several takes minutes, and meanwhile HQ may retire
+    one. Fail when there is none to relaunch: one bad name fails alone, and the others in the run still go."""
+    if kind is plan.Kind.HQ:
+        hq = _hq()
+        record = hq.load() if hq else {}
+        if not record.get("space") or not record.get("block"):
+            raise Fail("no HQ on record on this backend")
+        return Target(hq.name(), kind, {**record, "name": hq.name()})
     worker = ledger.get(name)
     if not worker:
-        raise UserError(f"no worker named {name}")
+        raise Fail(f"no worker named {name}")
     if not ledger.managed(worker):
-        raise UserError(f"{name} is not on this backend; it belongs to the old athena")
-    return Target(name, plan.Kind.WORKER, {**worker, "name": name})
-
-
-def _hq_target() -> Target:
-    hq = _hq()
-    record = hq.load() if hq else {}
-    if not record.get("space") or not record.get("block"):
-        raise UserError("no HQ on record on this backend")
-    return Target(hq.name(), plan.Kind.HQ, {**record, "name": hq.name()})
+        raise Fail("not on this backend; it belongs to the old athena")
+    return Target(name, kind, {**worker, "name": name})
 
 
 def targets(names, every=False) -> list:
-    """The ones asked for, each named once, HQ last. `every`: each live worker athena would bring back that has a block, then HQ."""
+    """The ones asked for, each named once, HQ last. `every`: each live worker athena would bring back that has a block, then HQ.
+    Only names and kinds: each record is read at its turn."""
     found = []
     if every:
         for name, worker in sorted(ledger.workers().items()):
             if ledger.managed(worker) and worker.get("block") and not plan.not_to_revive(worker):
-                found.append(Target(name, plan.Kind.WORKER, {**worker, "name": name}))
+                found.append(Target(name, plan.Kind.WORKER, None))
         hq = _hq()
         if hq and hq.load().get("block"):
-            found.append(_hq_target())
+            found.append(Target(hq.name(), plan.Kind.HQ, None))
     for name in names:
-        target = _hq_target() if is_hq(name) else _worker_target(name)
+        target = Target(_hq().name(), plan.Kind.HQ, None) if is_hq(name) else Target(name, plan.Kind.WORKER, None)
         if target.name not in {t.name for t in found}:
             found.append(target)
     return sorted(found, key=lambda t: t.kind is plan.Kind.HQ)
@@ -173,15 +181,54 @@ def _check_place(backend, target):
         raise Fail(f"its block on record is labelled for {label}")
 
 
+class Pending(Exception):
+    """/exit was sent and its Claude still runs: the new block is left waiting, and starts it once that Claude is gone."""
+
+
 def _exit(backend, record):
+    """Asked once more just before /exit, as the split took a moment and a turn may have begun. Skip while nothing was sent, or the
+    exit was cancelled (background work). Once /exit is sent, it is what the Claude does that counts, not how fast: its hooks and
+    servers may take a while, and an /exit queued behind a turn runs when the turn ends. Pending when it outlasts EXIT_LINGER."""
+    name = record["name"]
     try:
-        gone = agents.graceful_exit(backend, record, grace=EXIT_GRACE, stop_tasks=False)
+        why = _quiet(backend, record)
+    except BackendError as exc:
+        raise Skip(f"its state can't be read: {exc}")
+    if why:
+        raise Skip(why)
+    try:
+        if agents.graceful_exit(backend, record, grace=EXIT_GRACE, stop_tasks=False):
+            return
     except agents.BackgroundWork:
         raise Skip("it has background work running")
-    except BackendError as exc:
-        raise Skip(f"nobody can say it exited: {exc}")
-    if not gone:
-        raise Skip("its Claude didn't exit after /exit")
+    except BackendError:
+        pass  # /exit may have gone in: wait on the Claude itself
+    deadline = time.monotonic() + EXIT_LINGER
+    while time.monotonic() < deadline:
+        try:
+            if not agents.stat_of(name):
+                return
+        except agents.Unknown:
+            pass
+        time.sleep(1)
+    raise Pending(f"its Claude still runs {int(EXIT_GRACE + EXIT_LINGER)}s after /exit")
+
+
+@contextlib.contextmanager
+def _unkillable():
+    """From /exit until the new block is on record a stop would leave the worker with no Claude, and the watch would retire it: a
+    Bash tool's timeout, a closed terminal or ^C wait until this is through. Only the main thread can set handlers."""
+    held = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            held[sig] = signal.signal(sig, signal.SIG_IGN)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for sig, handler in held.items():
+            signal.signal(sig, handler)
 
 
 def go_file(name):
@@ -201,7 +248,12 @@ def _open(backend, target, path):
     old = agents.place_of(record)
     cwd = record.get("path") or record.get("cwd") or os.path.dirname(str(path))
     go_file(target.name).unlink(missing_ok=True)
-    argv = ["/bin/sh", "-c", WAITER, "athena-relaunch", str(go_file(target.name)), str(path)]
+    try:
+        running = agents.stat_of(target.name)
+    except agents.Unknown:
+        running = None
+    old_pid = str(agents.read_pid(target.name) or "") if running else ""
+    argv = ["/bin/sh", "-c", WAITER, "athena-relaunch", str(go_file(target.name)), str(path), old_pid]
     try:
         new = backend.split(old, cwd, argv, target.name)
         return new._replace(window=new.window or old.window)
@@ -282,10 +334,12 @@ def _after(backend, target, record, cut) -> str:
 
 
 def relaunch(ctx, target, if_idle=False) -> Outcome:
-    """One, start to end. Nothing on record changes until its Claude has exited; after that, every step goes on to the end."""
+    """One, start to end, on its record as it is now. Nothing on record changes until /exit is sent; after that, every step goes on to
+    the end, and a stop waits until the new block is on record."""
     backend = ctx.backend
-    record = target.record
     try:
+        target = _current(target.name, target.kind)
+        record = target.record
         if target.kind is plan.Kind.WORKER:
             skipped = plan.not_to_revive(record)
             if skipped:
@@ -306,15 +360,19 @@ def relaunch(ctx, target, if_idle=False) -> Outcome:
                 place = _open(backend, target, path)
             except BackendError as exc:
                 raise Fail(f"the new block didn't open ({exc}); its Claude was left running")
-            try:
-                _exit(backend, record)
-            except Skip:
-                _close(backend, place)
-                raise
-            agents.pid_file(target.name).unlink(missing_ok=True)  # only the new Claude's pid is ever read
-            _go(target.name)
-            updated = _record(target, place, session)
-            agents.close_replaced(backend, record, place)
+            with _unkillable():
+                try:
+                    _exit(backend, record)
+                except Skip:
+                    _close(backend, place)  # nothing was sent, or its exit was cancelled: its Claude stays where it is
+                    raise
+                except Pending as exc:
+                    _record(target, place, session)  # its waiter starts it once the old one is gone: on record already
+                    raise Fail(f"{exc}; its new block {place.block} is on record and starts it once that Claude is gone")
+                agents.pid_file(target.name).unlink(missing_ok=True)  # only the new Claude's pid is ever read
+                _go(target.name)
+                updated = _record(target, place, session)
+                agents.close_replaced(backend, record, place)
     except Skip as exc:
         return Outcome(target.name, SKIPPED, str(exc))
     except Fail as exc:
@@ -325,8 +383,9 @@ def relaunch(ctx, target, if_idle=False) -> Outcome:
 
 
 def run_all(ctx, found, if_idle=False) -> list:
-    """One at a time, each paced by the last one's coming up (in `relaunch`). HQ last."""
-    return [relaunch(ctx, target, if_idle) for target in found]
+    """One at a time, each paced by the last one's coming up (in `relaunch`). HQ last. The one this (detached) run was started from
+    is mid-turn running it: it gets time to finish that turn, `--if-idle` or not."""
+    return [relaunch(ctx, target, if_idle and not _inside([target])) for target in found]
 
 
 def _inside(found) -> bool:

@@ -86,7 +86,14 @@ with revive's own launch-script code.
   the old Claude exits because a Claude can be its block's own program, whose exit ends the block and, with it, its window.
 - **Busy.** A turn is never cut. Mid-turn, blocked, typed into or with background work: `--if-idle` skips it and says so (exit
   3); without it, it gets 120s to go quiet, then is skipped. A Claude stuck retrying a refused connection counts as idle: it is
-  interrupted, relaunched, and told to carry on. One that does not exit keeps its block, and the waiting one closes.
+  interrupted, relaunched, and told to carry on. Quiet is asked again just before `/exit`; while nothing was sent, a busy one
+  keeps its block and the waiting one closes.
+- **Cut short.** Once `/exit` is sent, what counts is the Claude ending, however long it takes (up to ten minutes more), and a
+  SIGTERM, SIGHUP or ^C waits until the new block is on record. A Claude still running after that leaves the new block on record,
+  waiting. The waiting block also starts the launch script by itself once the old Claude has been gone 30s with no go, so a
+  relaunch that dies midway never leaves a worker with no Claude, which the watch would retire.
+- **Records.** Each one's record is read again at its turn, so one retired meanwhile is refused. A name that isn't a worker
+  fails alone, and the rest of the run goes on.
 - **HQ.** `run/athena.pid` is written by the launch script and `hq-start.json` by the new Claude's SessionStart hook; the
   line says so when they do not agree after a few seconds. HQ then gets its session-start routine, as after a revive. Run from
   inside a session it relaunches (HQ's own Bash), it detaches first and logs to `logs/relaunch.log`.

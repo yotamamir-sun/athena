@@ -9,6 +9,7 @@ and hq's flags), so the flags asserted are the ones athena really launches with.
 import argparse
 import contextlib
 import io
+import os
 import shlex
 import subprocess
 from unittest import mock
@@ -179,8 +180,8 @@ class WorkerTests(RelaunchCase):
         (label, argv, new_block), = self.launched
         self.assertEqual(label, "w1")
         self.assertEqual(argv[:3], ["/bin/sh", "-c", self.relaunch.WAITER])
-        self.assertEqual(argv[-2:], [str(self.relaunch.go_file("w1")), str(store.path("run", "w1.sh"))],
-                         "the new block waits for its go, then becomes the launch script")
+        self.assertEqual(argv[-3:], [str(self.relaunch.go_file("w1")), str(store.path("run", "w1.sh")), str(old_pid)],
+                         "the new block waits for its go (or the old Claude long gone), then becomes the launch script")
         worker = ledger.get("w1")
         self.assertEqual((worker["space"], worker["window"], worker["block"]), (old.space, old.window, new_block),
                          "the ledger has the new block, in the same window")
@@ -247,33 +248,73 @@ class WorkerTests(RelaunchCase):
         code, out = self.run_cli("w2")
         self.assertEqual(code, 1)
         self.assertIn("not athena's to relaunch: retired", out)
-        with self.assertRaises(Exception):
-            self.run_cli("nobody")
-        self.assertEqual(fake._load()["typed"], [])
+        code, out = self.run_cli("nobody", "w1")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"nobody\s+failed\s+no worker named nobody")
+        self.assertRegex(out, r"w1\s+relaunched", "one bad name fails alone: the rest of the run still goes")
+        self.assertNotIn(self.places["w2"].block, [b for b, _ in fake._load()["typed"]])
 
-    def test_one_that_does_not_exit_keeps_its_block_and_the_waiting_one_closes(self):
+    def test_a_worker_retired_after_the_run_began_is_read_again_at_its_turn(self):
+        self.fleet()
+        found = self.relaunch.targets([], every=True)
+        ledger.append("retire", "w2")  # HQ retires it while w1 is being relaunched
+        outcomes = {o.name: o for o in self.relaunch.run_all(caps.CTX, found, if_idle=True)}
+        self.assertEqual(outcomes["w2"].outcome, "failed")
+        self.assertIn("retired", outcomes["w2"].detail)
+        self.assertNotIn("w2", [label for label, _, _ in self.launched])
+
+    def test_a_turn_begun_while_the_new_block_opened_is_not_cut(self):
         self.fleet()
         before = self.layout()
-        self.refuse_exit = True
-        code, out = self.run_cli("w1")
-        self.assertEqual(code, 3)
-        self.assertRegex(out, r"w1\s+skipped\s+its Claude didn't exit")
-        self.assertEqual(self.layout(), before, "the waiting block closed, nothing else changed")
-        self.assertIn(self.places["w1"].block, self.blocks(self.places["w1"].space))
-        self.assertEqual(ledger.get("w1")["block"], self.places["w1"].block)
-        self.assertEqual(self.launched, [])
-        self.assertFalse(self.relaunch.go_file("w1").exists(), "no go was given")
 
-    def test_the_waiter_starts_the_script_only_once_it_has_its_go(self):
+        def busy_by_then(place, cwd, argv, label, ratio=50):
+            new = self.fake_split(place, cwd, argv, label, ratio)
+            self.show(place.block, "working", "✻ Thinking…\n")
+            return new
+        with mock.patch.object(self.backend, "split", busy_by_then):
+            code, out = self.run_cli("w1", "--if-idle")
+        self.assertEqual(code, 3)
+        self.assertRegex(out, r"w1\s+skipped\s+it is working")
+        self.assertEqual(fake._load()["typed"], [], "no /exit")
+        self.assertEqual(self.layout(), before, "the waiting block closed")
+        self.assertEqual(ledger.get("w1")["block"], self.places["w1"].block)
+
+    def test_one_slow_to_exit_after_exit_is_waited_on_and_its_waiting_block_kept_on_record(self):
+        self.fleet()
+        old = self.places["w1"]
+        self.refuse_exit = True
+        with mock.patch.object(self.relaunch, "EXIT_LINGER", 1):
+            code, out = self.run_cli("w1")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"w1\s+failed\s+its Claude still runs .* after /exit; its new block \S+ is on record")
+        new_block = ledger.get("w1")["block"]
+        self.assertNotEqual(new_block, old.block, "the waiting block is on record: it starts the Claude once the old one is gone")
+        self.assertIn(new_block, self.blocks(old.space))
+        self.assertIn(old.block, self.blocks(old.space), "the old Claude's block is left to it")
+        self.assertEqual(self.launched, [])
+        self.assertFalse(self.relaunch.go_file("w1").exists(), "no go was given: the waiter's own fallback starts it")
+        self.assertEqual(agents.read_pid("w1"), self.pids["w1"], "the running Claude's pid stays on record")
+
+    def test_the_waiter_starts_the_script_on_its_go_or_once_the_old_claude_is_long_gone(self):
         go, path, ran = self.tmp / "go file", self.tmp / "the launch.sh", self.tmp / "ran"
         path.write_text(f"echo started > '{ran}'\n")
         waiter = self.tmp / "waiter.sh"  # the same text sh -c runs, as a script file: the canary refuses sh -c in a test
-        waiter.write_text(self.relaunch.WAITER.replace(str(self.relaunch.GO_WAIT), "4") + "\n")
-        argv = ["/bin/sh", str(waiter), str(go), str(path)]
-        self.assertEqual(subprocess.run(argv, timeout=10).returncode, 1, "no go: it gives up")
+        waiter.write_text(self.relaunch.WAITER.replace(f"-gt {self.relaunch.GO_WAIT}", "-gt 4")
+                          .replace(f"-gt {self.relaunch.SELF_GO}", "-gt 2") + "\n")
+        empty = self.tmp / "empty.sh"
+        empty.write_text("")
+        ended = subprocess.Popen(["/bin/sh", str(empty)])
+        ended.wait()
+
+        def wait(old_pid):
+            return subprocess.run(["/bin/sh", str(waiter), str(go), str(path), old_pid], timeout=10).returncode
+        self.assertEqual(wait(str(os.getpid())), 1, "the old Claude still runs and no go came: it gives up")
         self.assertFalse(ran.exists())
+        self.assertEqual(wait(str(ended.pid)), 0, "the old Claude is long gone and no go came: it starts anyway")
+        self.assertEqual(ran.read_text(), "started\n")
+        ran.unlink()
         go.write_text("go\n")
-        self.assertEqual(subprocess.run(argv, timeout=10).returncode, 0)
+        self.assertEqual(wait(""), 0)
         self.assertEqual(ran.read_text(), "started\n")
         self.assertFalse(go.exists(), "the go is used up")
 
@@ -341,6 +382,14 @@ class HQTests(RelaunchCase):
         self.assertEqual(code, 0)
         detach.assert_called_once_with(["--all", "--if-idle"])
         self.assertEqual(self.launched, [])
+
+    def test_the_detached_run_lets_hq_finish_the_turn_it_was_started_from_if_idle_or_not(self):
+        self.fleet()
+        self.env_set("ATHENA_ROLE", "hq")
+        asked = []
+        with mock.patch.object(self.relaunch, "relaunch", lambda ctx, t, if_idle: asked.append((t.name, if_idle))):
+            self.relaunch.run_all(caps.CTX, self.relaunch.targets([], every=True), if_idle=True)
+        self.assertEqual(asked, [("w1", True), ("w2", True), ("athena", False)])
 
 
 class AllTests(RelaunchCase):
