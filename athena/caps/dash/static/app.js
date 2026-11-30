@@ -335,6 +335,7 @@ main.addEventListener("click", (e) => {
   // A PR's sends (a decision's options of the same names are its own, answered below as any option).
   else if (pr && pill.dataset.option === "review-post")
     answer(acts, { option: "review-post" }, "athena will request a review and post it in #open-prs");
+  else if (pr && pill.dataset.option === "request-review") answer(acts, { option: "request-review" }, "athena will request reviewers");
   // A go and an auto-merge name the head this page shows: the server takes one only while the PR is still there.
   else if (pr && pill.dataset.option === "auto-merge")
     answer(acts, { option: "auto-merge", head: pill.dataset.head }, "athena will mark it ready and turn on auto-merge");

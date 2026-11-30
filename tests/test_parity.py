@@ -760,7 +760,22 @@ class DashButtons(Case):
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 422)
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 202, "Review + post is the human's to send anywhere")
 
-    def test_the_replaced_buttons_are_not_offered_and_their_entries_still_read(self):
+    def test_request_reviewers_where_no_channel_is_set(self):
+        """The send button says what is enabled: with no open_prs_channel it is Request reviewers (request-review), never a post."""
+        self.write_config(human_merge_repos=["kept"])
+        self.worker_with_pr(review="REVIEW_REQUIRED")
+        self.assertEqual(self.row_buttons(), "request-review auto-merge")
+        page = self.main_html()
+        self.assertIn('data-option="request-review" aria-label="Request reviewers" data-tip="Request its reviewer team"', page)
+        self.assertNotIn("Review &#43; post", page)
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422, "no post promised without a channel")
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 202)
+        self.assertEqual(self.entry()["option"], {"id": "request-review", "label": "Request reviewers", "do": "reply"})
+        self.assertEqual(self.row_buttons(), "auto-merge", "Request reviewers sent: Auto-merge stays")
+        self.assertIn("review request sent", self.main_html())
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 422, "one at a time")
+
+    def test_with_a_channel_request_reviewers_is_not_offered_and_old_entries_still_read(self):
         self.worker_with_pr(review="REVIEW_REQUIRED")
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "request-review"})[0], 422)
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "post-open-prs"})[0], 422)
@@ -769,10 +784,10 @@ class DashButtons(Case):
         # Entries filed before the change still read as what they were, and still show as sent on the row.
         items.answer("pr:o/r#41", now=time.time() - 60, hides=False, option="request-review")
         self.assertIn("review request sent", self.main_html())
-        self.assertEqual(self.row_buttons(), "", "one at a time beside an old answer")
+        self.assertEqual(self.row_buttons(), "auto-merge", "its reviewers are asked: Review + post waits, Auto-merge stays")
         items.answer("pr:o/r#99", now=time.time() - 60, hides=False, option="post-open-prs")
         got = {e["pr"]: e["option"] for e in items.queue()}
-        self.assertEqual(got, {"o/r#41": {"id": "request-review", "label": "Request review", "do": "reply"},
+        self.assertEqual(got, {"o/r#41": {"id": "request-review", "label": "Request reviewers", "do": "reply"},
                                "o/r#99": {"id": "post-open-prs", "label": "Post to #open-prs", "do": "reply"}})
 
     def test_an_auto_merge_without_a_head_reads_as_nothing_to_do(self):

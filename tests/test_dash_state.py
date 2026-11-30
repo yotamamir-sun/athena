@@ -855,6 +855,14 @@ class DashAwaiting(DashCase):
             self.assertTrue(v.needs_you == [] and row_keys(v.in_progress) == "acme/web#11860<11861" and it.label == label and
                             it.actions is None and not it.badge, f"{kind}: needs {v.needs_you}, in progress {v.in_progress}")
             self.assertIn('<span class="waits">waits on #11861</span>', page.Page(FIXTURE_NOW).item(it))
+            # A live worker's row keeps what its In flight row offers: Discuss and Reply.
+            w = snapshot_of(awaiting_pr(11861, "main", AWAITING_ALEX, "awaiting", False))
+            w.stacks, w.workers, w.hooks["abc-7"] = s.stacks, [Worker(name="abc-7", state="live", branch="b11860")], Hook(state="idle")
+            mine = awaiting_pr(11860, "main", label, kind, True)
+            w.watch.workers = {"abc-7": WatchWorker(pr=mine)}
+            row = find(build(w, FIXTURE_NOW, "acme").in_progress, "abc-7")
+            if row.id:
+                self.assertTrue(row.waits_on == "#11861" and row.actions.discuss and row.actions.reply and row.actions.item == "w-abc-7", row)
             # A prerequisite not followed yet counts as open: never guess it merged.
             del s.watch.prs["acme/web#11861"]
             self.assertEqual(build(s, FIXTURE_NOW, "acme").needs_you, [], f"{kind}: an unknown prerequisite")

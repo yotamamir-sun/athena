@@ -25,11 +25,12 @@ DONE_TODAY = 24 * 3600
 NEEDS_SHOWN = 7
 REPORT_ITEM_MAX = 80
 PILL_ITEM = "pr:"
-# A PR's button answers. request-review and post-open-prs are no longer offered: kept so an answer queued before Review + post
-# replaced them still shows as sent.
+# A PR's button answers. post-open-prs is no longer offered: kept so an answer queued before Review + post replaced it still shows
+# as sent. request-review is Review + post's place where no #open-prs channel is set.
 SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
              "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
-HOLDS = {"go", "request-review", "post-open-prs"}  # one at a time: while one is queued, no other button answer for the PR
+SAME = {"request-review": "review-post"}  # both request the reviewers: one queued, the other waits too
+HOLDS = {"go", "post-open-prs"}  # one at a time: while one is queued, no other button answer for the PR
 DOCTOR_FIX = "Install its service to run it every minute: athena services install. To check once now: athena doctor --fix."
 
 
@@ -55,6 +56,7 @@ class Actions:
     open_pr: str = ""
     num: str = ""
     review_post: bool = False  # Review + post: athena requests the repo's reviewer team and posts it in #open-prs
+    request_review: bool = False  # Request reviewers: the same with no #open-prs channel set, so no post
     auto_merge: bool = False  # Auto-merge: athena marks it ready and turns on auto-merge at head
     options_on_row: bool = False  # a decision with no rec: its few options are its row's one-click calls
 
@@ -67,7 +69,7 @@ class Actions:
     def on_row(self) -> bool:
         return bool(self.row_options() or self.take_rec or self.done or self.snooze or self.undo or self.open or
                     (not self.open and (self.discuss or self.reply)) or self.dismiss or self.recheck or self.review_post or
-                    self.auto_merge or self.go or self.open_pr)
+                    self.request_review or self.auto_merge or self.go or self.open_pr)
 
     def allows(self, option="", text="", discuss=False) -> bool:
         if discuss:
@@ -77,7 +79,7 @@ class Actions:
         if option != "dismiss" and any(o.id == option for o in self.options):
             return True  # an item's own option, even one named as a PR's button is (a send decision's Review + post, Auto-merge)
         special = {"dismiss": self.dismiss, "recheck": self.recheck, "go": self.go, UNDO_DEFAULT: bool(self.undo),
-                   "review-post": self.review_post, "auto-merge": self.auto_merge}
+                   "review-post": self.review_post, "request-review": self.request_review, "auto-merge": self.auto_merge}
         return special.get(option, False)
 
 
@@ -174,6 +176,7 @@ class View:
     awaiting_prs: Dict[str, Item] = field(default_factory=dict)  # each Awaiting review row by its actions' item, pr:<key>
     awaiting_rows: List[Item] = field(default_factory=list)
     posted: Optional[Dict[str, float]] = None
+    open_prs: bool = False  # config open_prs_channel is set: sending a PR posts it there too
 
 
 def unix_local(ts: float) -> datetime:
@@ -183,6 +186,7 @@ def unix_local(ts: float) -> datetime:
 def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
     """Sort the snapshot into the page's groups. now is in Unix seconds."""
     v = View(notices=list(s.notices))
+    v.open_prs = bool(s.open_prs_channel)
     if s.open_prs_channel and s.posted is not None:
         v.posted = s.posted
     linear_workspace = linear_workspace or s.linear_workspace
@@ -469,7 +473,7 @@ def place_move(v: View, it: Item, m):
         return
     if m.needs:
         if key:
-            it.actions = pr_actions(it, m)
+            it.actions = pr_actions(it, m, v.open_prs)
         v.needs_you.append(it)
     else:
         v.in_progress.append(it)
@@ -480,12 +484,12 @@ def can_auto_merge(p, m) -> bool:
     return m is not None and m.athena_merges and not p.auto_merge and p.head != ""
 
 
-def pr_actions(it: Item, m) -> Actions:
+def pr_actions(it: Item, m, open_prs: bool) -> Actions:
     """A Needs you PR row's buttons, by why it needs the human."""
     key = pr_key(it.raw_pr.url)
     a = Actions(item=PILL_ITEM + key, discuss=True, for_pr=True)
     if m.kind == "unrequested":  # the human sends it: Review + post, Auto-merge, or both, in either order
-        a.review_post = True
+        a.review_post, a.request_review = open_prs, not open_prs  # it promises a post only where there is a channel to post in
         a.auto_merge, a.head = can_auto_merge(it.raw_pr, m), it.raw_pr.head
     elif m.kind == "failing":
         a.recheck = True
@@ -503,10 +507,10 @@ def pr_actions(it: Item, m) -> Actions:
 def clashes(a: str, b: str) -> bool:
     """Whether a PR's button answer b waits while a is queued for it. Review + post, Auto-merge and Re-check each wait only on
     themselves, so a click on one leaves the others offered; a Merge go (or an answer from before Review + post) holds them all."""
-    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (a == b or a in HOLDS or b in HOLDS)
+    return bool(SENT_TEXT.get(a) and SENT_TEXT.get(b)) and (SAME.get(a, a) == SAME.get(b, b) or a in HOLDS or b in HOLDS)
 
 
-BUTTONS = {"review-post": "review_post", "auto-merge": "auto_merge", "recheck": "recheck", "go": "go"}
+BUTTONS = {"review-post": "review_post", "request-review": "request_review", "auto-merge": "auto_merge", "recheck": "recheck", "go": "go"}
 
 
 def mark_sent(v: View, actions, now: float):
@@ -770,7 +774,8 @@ def place_awaiting(v: View, s: Snapshot, queued, now: float):
     for it in list(v.needs_you):
         k = pr_key(it.raw_pr.url) if it.moved and it.raw_pr is not None else ""
         if k and k in parent and parent[k] == registered.get(k):
-            it.icon, it.badge, it.actions = "pr", False, None
+            it.icon, it.badge = "pr", False
+            it.actions = Actions(item=it.id, discuss=True, reply=True) if it.id.startswith("w-") else None  # as In flight's own rows
             v.needs_you.remove(it)
             v.in_progress.append(it)
     for it in v.needs_you + v.in_progress:

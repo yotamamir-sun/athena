@@ -659,8 +659,8 @@ class View(DashCase):
 class Kinds(DashCase):
     def test_each_kind_offers_its_buttons(self):
         for kind, athena_merges, want in [
-            ("unrequested", False, "review-post discuss"),  # a human-merge repo: no Auto-merge
-            ("unrequested", True, "review-post auto-merge discuss"),
+            ("unrequested", False, "request-review discuss"),  # a human-merge repo: no Auto-merge; no channel set: no post
+            ("unrequested", True, "request-review auto-merge discuss"),
             ("failing", False, "recheck discuss"),
             ("approved", False, "open-pr discuss"),  # a human-merge repo: the human merges on GitHub
             ("approved", True, "open-pr go auto-merge discuss"),
@@ -690,7 +690,7 @@ class Kinds(DashCase):
         q = followed(21, "", "no reviewer requested", "unrequested", True)
         f = followed(22, "", "checks failing", "failing", True)
         html = render(build(snapshot_of(q, f), FIXTURE_NOW, "acme"), time.time())
-        for want in ['data-option="review-post" aria-label="Review + post"', 'data-option="recheck" aria-label="Re-check and fix"']:
+        for want in ['data-option="request-review" aria-label="Request reviewers"', 'data-option="recheck" aria-label="Re-check and fix"']:
             self.assertIn(want, html)
 
     def test_merge_only_with_a_head_to_bind_the_go_to(self):
@@ -732,7 +732,7 @@ class Kinds(DashCase):
         d = self.copy_fixture()
         srv, base = self.start(d)
         for i, body in enumerate([
-            '{"item": "pr:acme/web#912", "option": "review-post"}',
+            '{"item": "pr:acme/web#912", "option": "request-review"}',  # the fixture sets no #open-prs channel
             '{"item": "pr:acme/web#913", "option": "recheck"}',
             '{"item": "pr:acme/api#75", "option": "go", "head": "8d1c2b3a4f5e"}',
             '{"item": "pr:acme/web#48", "discuss": true}',
@@ -740,7 +740,7 @@ class Kinds(DashCase):
             code, out = self.post(srv, base, body)
             self.assertTrue(code == 202 and out["seq"] == i + 1, f"{body}: {code} {out}")
         got = queued(d)
-        self.assertTrue(len(got) == 4 and got[0].option == "review-post" and got[1].option == "recheck" and got[2].option == "go"
+        self.assertTrue(len(got) == 4 and got[0].option == "request-review" and got[1].option == "recheck" and got[2].option == "go"
                         and got[3].discuss, got)
         # The go names the head the human saw, so athena merges that commit or none.
         data = (d / state.ACTIONS).read_text()
@@ -763,7 +763,7 @@ class Kinds(DashCase):
             ('{"item": "pr:acme/api#75", "option": "go", "head": "0000000000aa"}', 409),  # the PR moved on since the page
             ('{"item": "pr:acme/web#912", "option": "review-post", "head": "a1b2c3d4e5f6"}', 400),  # a head is a go's or auto-merge's
             ('{"item": "pr:acme/web#912", "option": "auto-merge", "head": "3c9a7e5d1b20"}', 422),  # a human-merge repo: no Auto-merge
-            ('{"item": "pr:acme/web#912", "option": "request-review"}', 422),  # replaced by Review + post
+            ('{"item": "pr:acme/web#912", "option": "review-post"}', 422),  # no #open-prs channel set: no post promised
             ('{"item": "w-abc-108", "discuss": true}', 422),  # its row answers for its PR now
         ]:
             with self.subTest(body):
@@ -835,6 +835,28 @@ class SendButtons(DashCase):
         a = v.actionable["pr:acme/web#20"]
         self.assertTrue(a.allows("review-post") and a.allows("auto-merge") and a.head == "sha20", a)
 
+    def test_the_send_button_says_what_is_enabled(self):
+        """With open_prs_channel set the button is Review + post; with none it is Request reviewers, which never promises a post."""
+        v = build(posted_snapshot([], self.to_send()), FIXTURE_NOW, "acme")
+        a = v.actionable["pr:acme/web#20"]
+        self.assertTrue(a.allows("review-post") and not a.allows("request-review"), a)
+        self.assertIn('data-option="review-post" aria-label="Review + post"', render(v))
+        s = posted_snapshot(None, self.to_send())
+        s.open_prs_channel = ""
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "request-review auto-merge discuss")
+        a = v.actionable["pr:acme/web#20"]
+        self.assertTrue(a.allows("request-review") and not a.allows("review-post"), a)
+        row = between(render(v), '<li id="pr-acme-web-20"', "</div>\n</li>")
+        self.assertIn('<button type="button" class="pill" data-option="request-review" aria-label="Request reviewers" '
+                      'data-tip="Request its reviewer team">', row)
+        self.assertNotIn("#open-prs", row, "no post promised")
+        # Sent: it says so, Auto-merge stays, and Request reviewers waits as Review + post would.
+        s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="request-review", status="queued")]
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertTrue(self.row_pills(v, "pr-acme-web-20") == "auto-merge discuss" and find(v.needs_you, "web").sent == "review request sent",
+                        v.needs_you)
+
     def test_one_click_leaves_the_other(self):
         s = posted_snapshot([], self.to_send())
         s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="review-post", status="queued")]
@@ -884,7 +906,7 @@ class SendButtons(DashCase):
                                '"url": "https://github.com/acme/api/pull/1", "state": "OPEN", "head": "8d1c2b3a4f5e", "auto_merge": true, '
                                '"move": {"kind": "unrequested", "label": "no reviewer requested", "needs": true, "human_merge": false}}}}')
         v = build(state.Store(d).load(), FIXTURE_NOW, "acme")
-        self.assertEqual(self.row_pills(v, "pr-acme-api-1"), "review-post discuss")
+        self.assertEqual(self.row_pills(v, "pr-acme-api-1"), "request-review discuss")  # no channel set: Request reviewers
 
     def test_a_decision_with_two_options_and_no_rec_shows_both_on_its_row(self):
         a = item("a1", "decision", "you", "Send #41", "Review + post or auto-merge?", FIXTURE_NOW - 60)
@@ -1057,8 +1079,8 @@ class OpenPRs(DashCase):
         s.open_prs_channel = ""  # the key removed, the file left behind
         v = build(s, FIXTURE_NOW, "acme")
         self.assertEqual(len(v.awaiting), 0, f"awaiting {row_keys(v.awaiting)}")
-        self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "review-post discuss")
-        self.assertEqual(self.row_pills(v, "pr-acme-web-21"), "review-post discuss")
+        self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "request-review discuss")
+        self.assertEqual(self.row_pills(v, "pr-acme-web-21"), "request-review discuss")
 
     def test_other_kinds_keep_their_rows_when_posted(self):
         for kind in ["approved", "mergeable", "changes", "failing", "draft", "pending", "queued"]:
@@ -1155,10 +1177,10 @@ class OpenPRs(DashCase):
         code, _ = self.post(srv, base, '{"item": "pr:acme/web#912", "option": "review-post"}')
         self.assertEqual(code, 409, "a second Review + post for the PR")
 
-    def test_without_the_file_review_post_is_taken(self):
-        d = self.copy_fixture()
+    def test_without_the_file_request_reviewers_is_taken(self):
+        d = self.copy_fixture()  # no open-prs-posted.json, and no #open-prs channel set
         srv, base = self.start(d)
-        code, _ = self.post(srv, base, '{"item": "pr:acme/web#912", "option": "review-post"}')
+        code, _ = self.post(srv, base, '{"item": "pr:acme/web#912", "option": "request-review"}')
         self.assertEqual(code, 202)
 
     def test_the_posted_file_is_read_live_and_checked(self):

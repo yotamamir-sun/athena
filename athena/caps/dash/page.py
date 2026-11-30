@@ -302,6 +302,9 @@ class Page:
         if a.review_post:
             out.append(f'<button type="button" class="pill" data-option="review-post" aria-label="Review + post" data-tip="Request its '
                        f'reviewer team and post it in #open-prs">{self.pi("send")}Review + post</button>')
+        if a.request_review:
+            out.append(f'<button type="button" class="pill" data-option="request-review" aria-label="Request reviewers" data-tip="Request its '
+                       f'reviewer team">{self.pi("eye")}Request reviewers</button>')
         if a.recheck:
             out.append(f'<button type="button" class="pill" data-option="recheck" aria-label="Re-check and fix">{self.pi("rotate-ccw")}'
                        "Re-check</button>")
