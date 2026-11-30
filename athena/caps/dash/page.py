@@ -92,6 +92,7 @@ def at(t: datetime, now: datetime) -> str:
 
 
 CHECKS = {"success": "green", "failure": "failing", "pending": "running"}
+SPLIT_ICON = {"ok": "check", "wait": "clock", "bad": "x"}
 BADGES = {"blocked", "fail", "done", "ready"}
 
 
@@ -176,7 +177,7 @@ class Page:
             out.append(self.group("ready", "Ready for you", v.ready, ""))
         out.append('\n</div>\n<div class="col others">\n')
         if v.awaiting:
-            out.append(self.awaiting(v))
+            out.append(self.group("awaiting", "Awaiting review", v.awaiting, "") + "\n")
         out.append("\n" + self.group("progress", "In flight", v.in_progress, "Nothing in flight.") + "\n")
         if v.done:
             out.append('<details class="group done" data-fold="done" aria-labelledby="h-done"><summary><h2 id="h-done">Done today '
@@ -234,6 +235,8 @@ class Page:
         elif it.session:
             swap += " has-acts"
         meta = f'<p class="meta"><span class="label">{e(it.label)}</span>'
+        if it.waits_on:
+            meta += f'<span class="waits">waits on {e(it.waits_on)}</span>'
         if it.auto_at:
             meta += f'<span class="auto">athena takes the rec at {e(self.at(it.auto_at))}</span>'
         if it.sent:
@@ -265,55 +268,14 @@ class Page:
         detail = f'<p class="detail" title="{e(it.detail)}">{e(it.detail)}</p>' if it.detail else ""
         return (f'<li id="{e(it.id)}" class="{cls}" data-search="{e(it.search())}">\n'
                 f'<svg class="{icon_cls}" viewBox="-12 -12 24 24" aria-hidden="true"><use href="#i-{e(it.icon)}"/></svg>\n'
-                f'<div class="body">\n{line}\n<div class="{swap}">{meta}{acts}</div>{detail}\n</div>\n</li>')
+                f'<div class="body">\n{line}\n<div class="{swap}">{meta}{acts}</div>{self.split(it.split)}{detail}\n</div>\n</li>')
 
-    def awaiting(self, v) -> str:
-        out = [f'<section class="awaiting" aria-labelledby="h-awaiting">\n<h2 id="h-awaiting">Awaiting review <span class="count">'
-               f'{v.awaiting_count}</span></h2>\n<ul class="aprs">']
-        for p in v.awaiting:
-            cls = f' class="stack{" deep" if len(p.behind) > 1 else ""}"' if p.behind else ""
-            out.append(f"<li{cls}>{self.apr(p)}")
-            if p.behind:
-                out.append(f'<ul class="behind" aria-label="Stacked on {e(p.num)}">' +
-                           "".join(f"<li>{self.apr(b)}</li>" for b in p.behind) + "</ul>")
-            out.append("</li>")
-        out.append("</ul>\n</section>")
-        return "".join(out)
-
-    @staticmethod
-    def apr(p) -> str:
-        label = f"{p.title}, {p.num}, {p.label}"
-        if p.waits_on:
-            label += f", waits on {p.waits_on}"
-        if p.behind:
-            label += f", {len(p.behind)} stacked on it"
-        if p.rechecking:
-            label += ", re-checking"
-        meta = f'<span class="apr-num">{e(p.num)}</span>'
-        if p.posted:
-            meta += '<span class="apr-posted">posted in #open-prs</span>'
-        if p.waits_on:
-            meta += f'<span class="apr-waits">waits on {e(p.waits_on)}</span>'
-        if p.behind:
-            meta += f'<span class="apr-more">+{len(p.behind)}</span>'
-        acts = ""
-        a = p.actions
-        if a is not None:
-            acts = f'<div class="acts" data-item="{e(a.item)}">'
-            if a.recheck:
-                acts += ('<button type="button" class="pill recheck" data-option="recheck" aria-label="Re-check and fix">'
-                         '<svg class="pi" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>')
-            if a.auto_merge:
-                acts += (f'<button type="button" class="pill automerge" data-option="auto-merge" data-head="{e(a.head)}" '
-                         'aria-label="Auto-merge: mark it ready and turn on auto-merge">'
-                         '<svg class="pi" aria-hidden="true"><use href="#i-timer"/></svg></button>')
-            if a.dismiss:
-                acts += ('<button type="button" class="pill dismiss" data-option="dismiss" data-hides aria-label="Dismiss">'
-                         '<svg class="pi" aria-hidden="true"><use href="#i-x"/></svg></button>')
-            acts += "</div>"
-        return (f'<div class="apr{" rechecking" if p.rechecking else ""}" id="{e(p.id)}" data-search="{e(p.search())}">\n'
-                f'<a class="apr-link" href="{u(p.url)}" title="{e(p.title)}&#10;{e(p.label)}" aria-label="{e(label)}">{e(p.short)}</a>\n'
-                f'<div class="swap has-acts"><span class="apr-meta" aria-hidden="true">{meta}</span>{acts}</div>\n</div>')
+    def split(self, parts) -> str:
+        """An Awaiting review row's status split: each part a check (done), a clock (not yet) or a cross (holds it back)."""
+        if not parts:
+            return ""
+        return ('<ul class="split" aria-label="Where it stands">' + "".join(
+            f'<li class="{e(p.state)}">{self.pi(SPLIT_ICON.get(p.state, "clock"))}{e(p.text)}</li>' for p in parts) + "</ul>")
 
     @staticmethod
     def pi(name) -> str:

@@ -11,7 +11,7 @@ from athena.kernel import caps, config, gitops, lab, ledger, store, world
 
 SUMMARY = "follow PRs: checks, reviews, whose move, stacks and threads"
 FIELDS = ("number,url,title,state,isDraft,reviewDecision,headRefOid,mergeable,statusCheckRollup,comments,reviews,"
-          "reviewRequests,latestReviews,autoMergeRequest,mergeStateStatus,baseRefName,headRefName,author")
+          "reviewRequests,latestReviews,autoMergeRequest,mergeStateStatus,baseRefName,headRefName,author,createdAt")
 BOTS = {"github-actions", "github-advanced-security", "copilot", "linear-code"}
 FETCH_EVERY = 120
 RATE_BACKOFF = 900
@@ -98,7 +98,7 @@ def reduce(data: dict) -> dict:
                         if (r.get("author") or {}).get("login")},
             "teammate_reviewed_at": _teammate_reviewed_at(data), "queued": _queued(data), "author": owner,
             "auto_merge": bool(data.get("autoMergeRequest")), "base": data.get("baseRefName"),
-            "branch": data.get("headRefName"), "merge_state": data.get("mergeStateStatus")}
+            "branch": data.get("headRefName"), "merge_state": data.get("mergeStateStatus"), "created": data.get("createdAt") or ""}
 
 
 def summary(repo, branch):
@@ -282,11 +282,32 @@ def stacks() -> list:
 
 
 def set_stack(repo, prs) -> list:
-    data = [s for s in stacks() if s.get("repo") != repo]
-    if prs:
-        data.append({"repo": repo, "prs": [int(p) for p in prs]})
+    """Register a chain of stacked PRs, bottom first. A repo holds as many chains as it has stacks: the new chain replaces only
+    the ones it shares a PR with, so a second stack in the same repo sits beside the first. A file written when a repo held one
+    chain reads the same."""
+    chain = [int(p) for p in prs]
+    if not chain:
+        return clear_stack(repo)
+    data = [c for c in stacks() if not _same_repo(c, repo) or not set(chain) & set(_chain_prs(c))]
+    data.append({"repo": repo, "prs": chain})
     store.write_json(store.path("stack.json"), {"stacks": data})
     return data
+
+
+def clear_stack(repo, prs=()) -> list:
+    """Drop a repo's chains: every one, or with PRs named, only the chains holding one of them."""
+    named = {int(p) for p in prs}
+    data = [c for c in stacks() if not _same_repo(c, repo) or named and not named & set(_chain_prs(c))]
+    store.write_json(store.path("stack.json"), {"stacks": data})
+    return data
+
+
+def _same_repo(chain, repo) -> bool:
+    return str(chain.get("repo") or "").lower() == str(repo or "").lower()
+
+
+def _chain_prs(chain) -> list:
+    return [n for n in chain.get("prs") or [] if isinstance(n, int) and not isinstance(n, bool)]
 
 
 THREAD_PAGES = 10
@@ -438,14 +459,18 @@ def _threads(args):
 def _stack_cfg(p):
     p.add_argument("action", nargs="?", choices=["set", "clear", "show"], default="show")
     p.add_argument("repo", nargs="?")
-    p.add_argument("prs", nargs="*")
+    p.add_argument("prs", nargs="*", help="set: the chain, bottom first; it replaces the repo's chains that share a PR with it. "
+                                          "clear: only the chains holding these PRs (none: all the repo's)")
 
 
 def _stack(args):
     if args.action in ("set", "clear"):
         if not args.repo:
             raise UserError("name the owner/repo")
-        set_stack(args.repo, args.prs if args.action == "set" else [])
+        try:
+            set_stack(args.repo, args.prs) if args.action == "set" else clear_stack(args.repo, args.prs)
+        except ValueError:
+            raise UserError("a PR is its number")
     print(json.dumps(stacks(), indent=1))
     return 0
 

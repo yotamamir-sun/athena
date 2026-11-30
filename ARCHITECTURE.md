@@ -395,7 +395,8 @@ human does on it: `actions.jsonl`, `needs-you.json` (Done, Snooze, Reopen) and `
   the PR is in `open-prs-posted.json` or has a reviewer requested, Auto-merge until GitHub shows it on, on the PR's Awaiting
   review pill too.
 - **Ready for you:** results and reports to read.
-- **Awaiting review:** PRs waiting on a teammate.
+- **Awaiting review:** PRs waiting on a teammate, a row each with its status split (reviewers, posted, auto-merge,
+  merge queue, approvals, checks); a stacked PR says which open PR it waits on.
 - **In flight:** every worker and what it is doing.
 - **Done today:** what settled in the last 24 hours.
 

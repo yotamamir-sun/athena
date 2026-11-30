@@ -16,7 +16,7 @@ from harness import Case, ROOT
 from athena.caps.dash import page, server, state, view
 from athena.caps.dash.state import (Action, Applied, Ask, Hook, Option, PR, Move, Problem, Health, ReviewRequest, Snapshot,
                                         Stack, Dismissal, Watch, WatchWorker, Worker)
-from athena.caps.dash.view import AWAY_AFTER, DEFAULT_AFTER, HEALTH_STALE, NEEDS_SHOWN, SHORT_MAX, STUCK_AFTER, build
+from athena.caps.dash.view import AWAY_AFTER, DEFAULT_AFTER, HEALTH_STALE, NEEDS_SHOWN, STUCK_AFTER, build
 from athena.kernel import ledger
 
 FIXTURE = ROOT / "tests" / "fixtures" / "dash" / "state"
@@ -85,15 +85,9 @@ def snapshot_of(*prs) -> Snapshot:
     return s
 
 
-def pill_keys(pills) -> str:
-    """Each pill's key, with the keys stacked behind it in brackets."""
-    out = []
-    for p in pills:
-        k = p.key
-        if p.behind:
-            k += "[" + " ".join(b.num.lstrip("#") for b in p.behind) + "]"
-        out.append(k)
-    return " ".join(out)
+def row_keys(rows) -> str:
+    """Each PR row's key, with <n when it waits on #n."""
+    return " ".join(state.pr_key(it.raw_pr.url) + ("<" + it.waits_on.lstrip("#") if it.waits_on else "") for it in rows if it.raw_pr)
 
 
 def decision_with_default() -> Ask:
@@ -660,11 +654,10 @@ class DashItems(DashCase):
         filt = render.find("filter();")
         self.assertFalse(save < 0 or swap < save or reopen < swap or filt < reopen,
                          f"render keeps no open fold across a push (save {save}, swap {swap}, reopen {reopen}, filter {filt})")
-        # Focus on a PR stacked behind a pill: its stack fans out (.held, as with focus inside) while focus goes back.
+        # Focus goes back where it was, or to the fold now holding it.
         refocus = between(js, "function refocus(at) {", "\n}\n")
-        css = (STATIC / "style.css").read_text()
-        self.assertTrue("refocus(focus)" in render and 'stack?.classList.add("held")' in refocus and
-                        ".stack:is(:hover, :focus-within, .held) > .behind {" in css, "a push drops focus from a PR stacked behind a pill")
+        self.assertTrue("refocus(focus)" in render and "el?.focus({ preventScroll: true });" in refocus and
+                        'closest("details:not([open])")' in refocus, "a push drops focus")
 
     def test_stakes_it_cannot_read_block_the_default(self):
         """Review round 1: stakes the dash cannot read block a default (fail closed): a string, the wrong case, an unknown value, a
@@ -694,54 +687,46 @@ class DashItems(DashCase):
 
 
 class DashAwaiting(DashCase):
-    """dash/awaiting_test.go"""
+    """dash/awaiting_test.go, since grown: Awaiting review is a full row per PR, with its status split and no stacking."""
 
     def test_the_row_shows_only_with_prs_awaiting_review(self):
         v = build(snapshot_of(awaiting_pr(1, "main", "draft", "draft", False)), FIXTURE_NOW, "acme")
         self.assertEqual(v.awaiting, [], "no PR awaits review")
         v = build(snapshot_of(awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False)), FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#1" and len(v.in_progress) == 0, f"awaiting {pill_keys(v.awaiting)}, in progress {v.in_progress}")
-        p = v.awaiting[0]
-        self.assertTrue(p.id == "aw-acme-web-1" and p.num == "#1" and p.title == "change 1" and p.actions.item == "pr:acme/web#1" and
-                        p.actions.recheck and p.actions.dismiss, f"pill {p}")
-        self.assertIs(v.actionable.get("pr:acme/web#1"), p.actions, "the pill's actions are not offered")
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#1" and len(v.in_progress) == 0, f"awaiting {row_keys(v.awaiting)}, in progress {v.in_progress}")
+        it = v.awaiting[0]
+        self.assertTrue(it.pr.text == "#1" and it.title == "change 1" and it.actions.item == "pr:acme/web#1" and
+                        it.actions.recheck and it.actions.dismiss and not it.badge, f"row {it}")
+        self.assertIs(v.actionable.get("pr:acme/web#1"), it.actions, "the row's actions are not offered")
 
     def test_every_pr_shows_in_exactly_one_place(self):
         s = state.Store(FIXTURE).load()
         v = build(s, FIXTURE_NOW, "acme")
         seen = {}
-        for group in (v.needs_you, v.in_progress, v.done):
+        for group in (v.needs_you, v.awaiting, v.in_progress, v.done):
             for it in group:
                 if it.pr is not None and state.pr_key(it.pr.url):
                     seen[state.pr_key(it.pr.url)] = seen.get(state.pr_key(it.pr.url), 0) + 1
-
-        def walk(pills):
-            for p in pills:
-                seen[p.key] = seen.get(p.key, 0) + 1
-                walk(p.behind)
-        walk(v.awaiting)
         for k, n in seen.items():
             self.assertEqual(n, 1, f"{k} shows {n} times")
         for k in ("acme/web#906", "acme/web#907", "acme/web#908", "acme/web#909", "acme/web#6452", "acme/api#71", "acme/docs#212"):
             self.assertEqual(seen.get(k), 1, f"{k} is missing")
 
     def test_stacks_from_base_branches_and_chains(self):
-        # By base branch: 1 <- 2 <- 3, and 4 also on 1. 2 awaits review too; 3's checks run; 4 is a draft.
+        # By base branch: 1 <- 2 <- 3, and 4 also on 1. 2 awaits review too; 3's checks run; 4 is a draft. Each PR has its own
+        # row in its own group, a stacked one saying which it waits on.
         s = snapshot_of(
             awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False),
             awaiting_pr(2, "b1", AWAITING_ALEX, "awaiting", False),
             awaiting_pr(3, "b2", "checks running", "pending", False),
             awaiting_pr(4, "b1", "draft", "draft", False),
-            awaiting_pr(9, "main", "draft", "draft", False),  # on nothing awaiting: stays in progress
+            awaiting_pr(9, "main", "draft", "draft", False),  # on nothing: waits on nothing
         )
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#1[2 3 4]", "awaiting")
-        self.assertTrue(ids(v.in_progress) == "web" and v.in_progress[0].pr.text == "#9", f"in progress: {ids(v.in_progress)}")
-        b = v.awaiting[0].behind
-        self.assertTrue(b[0].waits_on == "#1" and b[1].waits_on == "#2" and b[2].waits_on == "#1" and b[1].label == "checks running" and
-                        v.awaiting[0].waits_on == "", f"behind {b}")
-        a3 = v.actionable.get("pr:acme/web#3")
-        self.assertTrue(a3 is not None and a3.recheck, "a pill behind has its own actions")
+        self.assertEqual(row_keys(v.awaiting), "acme/web#1 acme/web#2<1", "awaiting")
+        self.assertEqual(sorted(row_keys(v.in_progress).split()), ["acme/web#3<2", "acme/web#4<1", "acme/web#9"], "in progress")
+        a2 = v.actionable.get("pr:acme/web#2")
+        self.assertTrue(a2 is not None and a2.recheck, "a stacked row has its own actions")
 
         # stack.json's order wins over numbers and branches: 30 <- 10 <- 20.
         s = snapshot_of(
@@ -751,26 +736,27 @@ class DashAwaiting(DashCase):
         )
         s.stacks = [Stack(repo="acme/web", prs=[30, 10, 20])]
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#30[10 20]", "chain")
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#30 acme/web#10<30" and row_keys(v.in_progress) == "acme/web#20<10",
+                        f"chain: awaiting {row_keys(v.awaiting)}, in progress {row_keys(v.in_progress)}")
 
-        # A PR that needs the human keeps its row, and the chain behind it is not stacked through it.
+        # A PR that needs the human, stacked by its base branch alone (no registered chain), keeps its Needs you row.
         s = snapshot_of(
             awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False),
             awaiting_pr(2, "b1", "checks failing", "failing", True),
             awaiting_pr(3, "b2", "checks running", "pending", False),
         )
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#1" and len(v.needs_you) == 1 and len(v.in_progress) == 1,
-                        f"awaiting {pill_keys(v.awaiting)}, needs {v.needs_you}, progress {v.in_progress}")
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#1" and row_keys(v.needs_you) == "acme/web#2<1" and
+                        row_keys(v.in_progress) == "acme/web#3<2", f"awaiting {row_keys(v.awaiting)}, needs {v.needs_you}, progress {v.in_progress}")
 
-        # A live worker still working on a PR stacked on one: its row is the worker's, so it stays.
+        # A live worker still working on a PR stacked on one: its row is the worker's, saying what it waits on.
         s = snapshot_of(awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False))
         s.workers = [Worker(name="abc-5", linear="ABC-5", state="live", branch="you/abc-5")]
         s.hooks["abc-5"] = Hook(state="working")
         s.watch.workers = {"abc-5": WatchWorker(pr=awaiting_pr(5, "b1", "checks running", "pending", False))}
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#1" and find(v.in_progress, "abc-5").label == "working",
-                        f"awaiting {pill_keys(v.awaiting)}, in progress {v.in_progress}")
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#1" and find(v.in_progress, "abc-5").label == "working" and
+                        find(v.in_progress, "abc-5").waits_on == "#1", f"awaiting {row_keys(v.awaiting)}, in progress {v.in_progress}")
 
         # The ledger's branch stands in for a PR's own: an idle worker's PR, with a followed PR based on it.
         own = awaiting_pr(6, "main", AWAITING_ALEX, "awaiting", False)
@@ -780,25 +766,114 @@ class DashAwaiting(DashCase):
         s.hooks["abc-6"] = Hook(state="idle")
         s.watch.workers = {"abc-6": WatchWorker(pr=own)}
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#6[7]", "by the ledger's branch")
+        self.assertEqual(row_keys(v.awaiting), "acme/web#6 acme/web#7<6", "by the ledger's branch")
 
         # A cycle (bad data) neither loops nor loses a PR, and breaks the same way every time.
         s = snapshot_of(awaiting_pr(1, "b2", AWAITING_ALEX, "awaiting", False), awaiting_pr(2, "b1", AWAITING_ALEX, "awaiting", False))
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertEqual(pill_keys(v.awaiting), "acme/web#2[1]", "cycle")
+        self.assertEqual(row_keys(v.awaiting), "acme/web#2 acme/web#1<2", "cycle")
+
+        # A registered prerequisite that merged is waited on no more.
+        s = snapshot_of(awaiting_pr(41, "main", AWAITING_ALEX, "awaiting", False))
+        s.watch.prs["acme/web#40"] = PR(number=40, url="https://github.com/acme/web/pull/40", state="MERGED")
+        s.stacks = [Stack(repo="acme/web", prs=[40, 41])]
+        self.assertEqual(row_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#41", "a merged prerequisite")
+
+    def test_a_stacked_pair_is_two_full_rows(self):
+        """The human's ask: no "+1" grouping. A stacked pair awaiting review renders as two rows of the page's shared row, each
+        with its own actions, the stacked one saying "waits on #1"."""
+        s = snapshot_of(awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False), awaiting_pr(2, "b1", AWAITING_ALEX, "awaiting", False))
+        v = build(s, FIXTURE_NOW, "acme")
+        html = page.Page(FIXTURE_NOW).main(v)
+        section = between(html, '<section class="group awaiting"', "</section>")
+        self.assertIn('<h2 id="h-awaiting">Awaiting review <span class="count">2</span></h2>', section)
+        rows = section.split('<li id="')[1:]
+        self.assertEqual(len(rows), 2, section)
+        for row in rows:
+            self.assertTrue('class="item"' in row and '<p class="line"><span class="name">' in row and '<div class="swap has-acts keep">' in row
+                            and 'data-option="recheck"' in row and 'data-option="dismiss"' in row, row)
+        self.assertNotIn('<span class="waits">', rows[0])
+        self.assertIn('<span class="waits">waits on #1</span>', rows[1])
+        self.assertNotIn("+1", section)
+        for gone in ("apr", "stack", "behind"):
+            self.assertNotIn(gone, section)
+        # The same row markup as In flight's: one item() for both.
+        flight = between(html, '<section class="group progress"', "</section>")
+        self.assertTrue(flight.count('<li id="') == 0 or '<div class="body">' in flight, flight)
+
+    def test_the_status_split(self):
+        """Each row says where its PR stands in sending and merging, from the PR's own data."""
+        p = awaiting_pr(5, "main", "awaiting review · alex, kim", "awaiting", False)
+        p.requested, p.auto_merge, p.queued, p.checks = ["alex", "kim"], True, False, "pending"
+        p.reviews = {"sam": "APPROVED", "lee": "APPROVED", "bo": "CHANGES_REQUESTED", "me": "COMMENTED"}
+        s = snapshot_of(p)
+        s.open_prs_channel, s.posted = "C0OPENPRS", {"acme/web#5": FIXTURE_NOW - 7200}
+        v = build(s, FIXTURE_NOW, "acme")
+        it = v.awaiting[0]
+        self.assertEqual([(x.state, x.text) for x in it.split], [
+            ("ok", "reviewers alex, kim"), ("ok", "posted in #open-prs"), ("ok", "auto-merge on"), ("wait", "not in merge queue"),
+            ("ok", "2 approvals"), ("bad", "changes requested by bo"), ("wait", "checks running")])
+        self.assertEqual(it.when, FIXTURE_NOW - 7200, "a followed PR's age is its post's")
+        html = page.Page(FIXTURE_NOW).item(it)
+        self.assertIn('<ul class="split" aria-label="Where it stands"><li class="ok"><svg class="pi" aria-hidden="true">'
+                      '<use href="#i-check"/></svg>reviewers alex, kim</li>', html)
+        self.assertIn('<li class="wait"><svg class="pi" aria-hidden="true"><use href="#i-clock"/></svg>not in merge queue</li>', html)
+        self.assertIn('<li class="bad"><svg class="pi" aria-hidden="true"><use href="#i-x"/></svg>changes requested by bo</li>', html)
+        self.assertIn('data-short datetime=', html, "the row has its age")
+        self.assertNotIn('class="checks', html, "checks say it once, in the split")
+
+        # The other way round: nobody asked, not posted, no auto-merge, queued, no approvals, checks green or failing.
+        p.requested, p.auto_merge, p.queued, p.reviews, p.checks = [], False, True, {}, "failure"
+        p.created = FIXTURE_NOW - 3 * 86400
+        s.posted = {}
+        it = build(s, FIXTURE_NOW, "acme").awaiting[0]
+        self.assertEqual([(x.state, x.text) for x in it.split], [
+            ("wait", "no reviewer requested"), ("wait", "not posted in #open-prs"), ("wait", "auto-merge off"), ("ok", "in merge queue"),
+            ("wait", "no approvals"), ("bad", "checks failing")])
+        self.assertEqual(it.when, FIXTURE_NOW - 3 * 86400, "else its age is the PR's")
+        p.checks = "success"
+        s.open_prs_channel = ""  # no channel: posting is no part of it
+        it = build(s, FIXTURE_NOW, "acme").awaiting[0]
+        self.assertEqual([(x.state, x.text) for x in it.split][-1], ("ok", "checks green"))
+        self.assertNotIn("posted", " ".join(x.text for x in it.split))
+        p.checks = "none"
+        it = build(s, FIXTURE_NOW, "acme").awaiting[0]
+        self.assertNotIn("checks", " ".join(x.text for x in it.split), "no checks, no part")
+
+    def test_a_pr_waiting_on_its_registered_prerequisite_never_needs_you(self):
+        """#11860 sat in Needs you as "no reviewer requested" while #11861, registered before it, was open. Whatever its review
+        state, it shows in In flight saying what it waits on; once the prerequisite merges it is the human's again."""
+        # stack.json holds the human's chain beside a colleague's, in one repo.
+        chains = state.parse_stacks({"stacks": [{"repo": "acme/web", "prs": [11224, 11885]}, {"repo": "acme/web", "prs": [11861, 11860, 11982]}]})
+        self.assertEqual([(c.repo, c.prs) for c in chains], [("acme/web", [11224, 11885]), ("acme/web", [11861, 11860, 11982])])
+        for label, kind in (("no reviewer requested", "unrequested"), ("approved · yours to merge", "approved"),
+                            ("your go to merge", "mergeable"), ("changes requested", "changes"), ("checks failing", "failing")):
+            s = snapshot_of(awaiting_pr(11861, "main", AWAITING_ALEX, "awaiting", False), awaiting_pr(11860, "main", label, kind, True))
+            s.stacks = [Stack(repo="acme/web", prs=[11224, 11885]), Stack(repo="acme/web", prs=[11861, 11860, 11982])]
+            v = build(s, FIXTURE_NOW, "acme")
+            it = find(v.in_progress, "web")
+            self.assertTrue(v.needs_you == [] and row_keys(v.in_progress) == "acme/web#11860<11861" and it.label == label and
+                            it.actions is None and not it.badge, f"{kind}: needs {v.needs_you}, in progress {v.in_progress}")
+            self.assertIn('<span class="waits">waits on #11861</span>', page.Page(FIXTURE_NOW).item(it))
+            # A prerequisite not followed yet counts as open: never guess it merged.
+            del s.watch.prs["acme/web#11861"]
+            self.assertEqual(build(s, FIXTURE_NOW, "acme").needs_you, [], f"{kind}: an unknown prerequisite")
+            s.watch.prs["acme/web#11861"] = PR(number=11861, url="https://github.com/acme/web/pull/11861", state="MERGED")
+            v = build(s, FIXTURE_NOW, "acme")
+            self.assertTrue(row_keys(v.needs_you) == "acme/web#11860" and v.needs_you[0].actions is not None,
+                            f"{kind}: merged prerequisite, needs {v.needs_you}")
 
     def test_dismiss_holds_until_the_head_or_review_changes(self):
         s = snapshot_of(awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False), awaiting_pr(2, "main", AWAITING_ALEX, "awaiting", False))
         s.dismissed = {"acme/web#1": Dismissal(head="sha1", review=AWAITING_ALEX)}
-        self.assertEqual(pill_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#2", "dismissed")
+        self.assertEqual(row_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#2", "dismissed")
         s.watch.prs["acme/web#1"].head = "sha1-new"  # a new commit
-        self.assertEqual(pill_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#2 acme/web#1", "after a push")
+        self.assertEqual(row_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#2 acme/web#1", "after a push")
         s.watch.prs["acme/web#1"].head = "sha1"
         s.watch.prs["acme/web#1"].move.label = "awaiting review · alex, kim"  # another reviewer asked
-        self.assertEqual(pill_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#2 acme/web#1", "after a review change")
+        self.assertEqual(row_keys(build(s, FIXTURE_NOW, "acme").awaiting), "acme/web#2 acme/web#1", "after a review change")
 
-        # Dismissing a stack's front: an awaiting PR behind it is a pill of its own, the rest go back to In progress.
-        # A dismissed draft behind a pill is hidden with it.
+        # Dismissing a stack's bottom hides that row alone: the PRs stacked on it keep theirs, still waiting on it, as it is open.
         s = snapshot_of(
             awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False),
             awaiting_pr(2, "b1", AWAITING_ALEX, "awaiting", False),
@@ -807,38 +882,33 @@ class DashAwaiting(DashCase):
         )
         s.dismissed = {"acme/web#1": Dismissal(head="sha1", review=AWAITING_ALEX)}
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#2[3]" and len(v.in_progress) == 1 and v.in_progress[0].pr.text == "#4",
-                        f"front dismissed: {pill_keys(v.awaiting)}, in progress {v.in_progress}")
-        # A dismissed PR is as if off the row: one behind is hidden, and a PR stacked only through it has its own row again.
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#2<1" and sorted(row_keys(v.in_progress).split()) == ["acme/web#3<2", "acme/web#4<1"],
+                        f"bottom dismissed: {row_keys(v.awaiting)}, in progress {row_keys(v.in_progress)}")
         s.dismissed = {"acme/web#2": Dismissal(head="sha2", review=AWAITING_ALEX)}
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertTrue(pill_keys(v.awaiting) == "acme/web#1[4]" and len(v.in_progress) == 1 and v.in_progress[0].pr.text == "#3" and
-                        v.pills.get("pr:acme/web#2") is None, f"behind dismissed: {pill_keys(v.awaiting)}, in progress {v.in_progress}")
+        self.assertTrue(row_keys(v.awaiting) == "acme/web#1" and v.awaiting_prs.get("pr:acme/web#2") is None and
+                        "pr:acme/web#2" not in v.actionable, f"middle dismissed: {row_keys(v.awaiting)}")
 
     def test_rechecking_while_queued(self):
         s = snapshot_of(awaiting_pr(1, "main", AWAITING_ALEX, "awaiting", False))
         s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#1", option="recheck", status="queued")]
-        p = build(s, FIXTURE_NOW, "acme").awaiting[0]
-        self.assertTrue(p.rechecking and not p.actions.recheck and p.actions.dismiss, f"queued: {p}")
+        it = build(s, FIXTURE_NOW, "acme").awaiting[0]
+        self.assertTrue(it.sent == "re-check sent" and not it.actions.recheck and it.actions.dismiss, f"queued: {it}")
         for a in (
             Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#1", option="recheck", status="done"),
             Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#1", option="recheck", status="cancelled"),
             Action(seq=1, ts=FIXTURE_NOW - STUCK_AFTER, item="pr:acme/web#1", option="recheck", status="queued"),  # athena never took it up
         ):
             s.actions = [a]
-            p = build(s, FIXTURE_NOW, "acme").awaiting[0]
-            self.assertTrue(not p.rechecking and p.actions.recheck, f"{a}: {p}")
+            it = build(s, FIXTURE_NOW, "acme").awaiting[0]
+            self.assertTrue(not it.sent and it.actions.recheck, f"{a}: {it}")
 
-    def test_short_title(self):
-        cases = {
-            "Pin the Go toolchain": "Pin the Go toolchain",
-            "x" * SHORT_MAX: "x" * SHORT_MAX,
-            "Checkout keeps the promo code when a cart is restored on another device after sign-in": "Checkout keeps the promo code when a cart is…",
-            "y" * 60: "y" * (SHORT_MAX - 1) + "…",
-            "  Spaces   fold\tto one  ": "Spaces fold to one",
-            "Billing export, step 3: upload, to object storage": "Billing export, step 3: upload, to object…",
-        }
-        for given, want in cases.items():
-            got = view.short_title(given)
-            self.assertEqual(got, want, given)
-            self.assertLessEqual(len(got), SHORT_MAX, got)
+    def test_the_pr_fields_the_split_reads(self):
+        p = state.parse_pr({"url": "https://github.com/acme/web/pull/5", "number": 5, "requested": ["alex", " ", 3, "core-team"],
+                            "reviews": {"sam": "approved", "bo": "CHANGES_REQUESTED", "": "APPROVED", "x": None},
+                            "auto_merge": True, "queued": True, "created": "2026-10-01T10:00:00Z"})
+        self.assertEqual((p.requested, p.reviews, p.auto_merge, p.queued),
+                         (["alex", "core-team"], {"sam": "APPROVED", "bo": "CHANGES_REQUESTED"}, True, True))
+        self.assertEqual(p.created, datetime.fromisoformat("2026-10-01T10:00:00+00:00").timestamp())
+        p = state.parse_pr({"url": "https://github.com/acme/web/pull/5", "requested": "alex", "reviews": [1]})
+        self.assertEqual((p.requested, p.reviews, p.auto_merge, p.queued, p.created), ([], {}, False, False, 0.0), "an older watch.json")

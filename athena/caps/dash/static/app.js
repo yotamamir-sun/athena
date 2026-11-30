@@ -73,8 +73,8 @@ function busy() {
   return collapsing > 0 || pressing || selecting() || (document.activeElement?.matches("main .reply input") ?? false);
 }
 
-// Where keyboard focus is in <main>, so a new page can put it back: the row, pill or fold it is in, and its place among
-// that one's focusable elements.
+// Where keyboard focus is in <main>, so a new page can put it back: the row or fold it is in, and its place among that
+// one's focusable elements.
 const FOCUSABLE = "a[href], button, input, summary";
 function focusAt() {
   const el = document.activeElement;
@@ -82,22 +82,14 @@ function focusAt() {
   if (!box || !main.contains(box)) return null;
   const sel = box.id ? "#" + CSS.escape(box.id) : `details[data-fold="${CSS.escape(box.dataset.fold)}"]`;
   const i = [...box.querySelectorAll(FOCUSABLE)].indexOf(el);
-  const front = el.closest(".stack")?.querySelector(":scope > .apr")?.id;
-  return i < 0 ? null : { sel, i, front };
+  return i < 0 ? null : { sel, i };
 }
-// Focus back where focusAt was. A PR stacked behind a pill is hidden until its stack has focus, so the stack counts as
-// focused (.held) while it takes it. When the place is gone or can't take focus, focus goes to the fold now holding it
-// (its summary) or to the stack's front pill.
+// Focus back where focusAt was. When the place can't take focus, focus goes to the fold now holding it (its summary).
 function refocus(at) {
   const el = main.querySelector(at.sel)?.querySelectorAll(FOCUSABLE)[at.i];
-  const stack = el?.closest(".stack");
-  stack?.classList.add("held");
   el?.focus({ preventScroll: true });
-  stack?.classList.remove("held");
   if (el && document.activeElement === el) return;
-  const fold = el?.closest("details:not([open])")?.querySelector(":scope > summary");
-  const front = at.front && main.querySelector("#" + CSS.escape(at.front) + " .apr-link");
-  (fold || front)?.focus({ preventScroll: true });
+  el?.closest("details:not([open])")?.querySelector(":scope > summary")?.focus({ preventScroll: true });
 }
 
 // A push keeps what the human set on the page: every fold they opened ("n more", Done today: one the filter opened is
@@ -122,7 +114,7 @@ function render(html) {
   document.title = main.querySelector("[data-title]")?.dataset.title || document.title;
   for (const item of answered) {
     const all = main.querySelectorAll(`.acts[data-item="${CSS.escape(item)}"]`); // the row's, and its panel's
-    for (const acts of all) (acts.closest(".apr") || acts.closest("li"))?.remove();
+    for (const acts of all) acts.closest("li")?.remove();
     if (!all.length) answered.delete(item); // the server's page has it too
   }
   if (tipFor && !tipFor.isConnected) hideTip(); // its pill went with the old page
@@ -161,19 +153,17 @@ async function post(body) {
   return out;
 }
 
-// The row collapses by height alone, never a fade, and a pill on the Awaiting review row by its width; at once when the
-// reader asks for less motion.
+// The row collapses by height alone, never a fade; at once when the reader asks for less motion.
 function collapse(el) {
   if (!motion.matches) {
     el.remove();
     return;
   }
   collapsing++;
-  const side = el.matches(".apr") ? "width" : "height";
-  el.style[side] = (side === "width" ? el.offsetWidth : el.offsetHeight) + "px";
+  el.style.height = el.offsetHeight + "px";
   el.offsetHeight; // start from the measured size
   el.classList.add("collapsing");
-  el.style[side] = "0px";
+  el.style.height = "0px";
   let done = false;
   const end = () => {
     if (done) return;
@@ -182,7 +172,7 @@ function collapse(el) {
     collapsing--;
     release();
   };
-  el.addEventListener("transitionend", (e) => e.propertyName === side && end());
+  el.addEventListener("transitionend", (e) => e.propertyName === "height" && end());
   setTimeout(end, 300);
 }
 
@@ -207,11 +197,11 @@ function say(text, undoable) {
   }, 5000);
 }
 
-// hides: the answer takes its item, or its pill, off the page. "Don't ask me this again", ticked in a full view, rides
+// hides: the answer takes its item off the page. "Don't ask me this again", ticked in a full view, rides
 // on the answer given with it.
 function answer(acts, body, text, hides = acts.hasAttribute("data-hides")) {
   const item = acts.dataset.item;
-  const row = hides ? acts.closest(".apr") || acts.closest("li") : null;
+  const row = hides ? acts.closest("li") : null;
   if (acts.querySelector('input[name="rule"]')?.checked && !body.discuss) {
     body = { ...body, rule: true };
     text += ", and athena won't ask again";
@@ -231,7 +221,7 @@ function answer(acts, body, text, hides = acts.hasAttribute("data-hides")) {
     .catch((err) => {
       answered.delete(item);
       say("Not sent: " + err.message, false);
-      if (row || acts.closest(".apr")) render(held ?? shown); // bring the row back, or the pill as it was
+      if (row) render(held ?? shown); // bring the row back
     });
 }
 
@@ -335,15 +325,12 @@ main.addEventListener("click", (e) => {
   const acts = pill?.closest(".acts");
   if (!acts || pill.matches("a")) return; // Open, Open PR: plain links
   const label = pill.textContent.trim();
-  const apr = acts.closest(".apr");
+  const awaiting = acts.closest(".awaiting"); // a dismissal there holds until the PR changes, and the dash keeps it
   const pr = acts.dataset.item?.startsWith("pr:");
   if (pill.hasAttribute("data-reply")) openReply(acts);
   else if (pill.hasAttribute("data-discuss")) answer(acts, { discuss: true }, "athena will bring it up in HQ");
-  else if (apr && pill.dataset.option === "dismiss") answer(acts, { option: "dismiss" }, "Dismissed until it changes", true);
-  else if (apr && pill.dataset.option === "recheck") {
-    apr.classList.add("rechecking"); // the server's page says so too, once it has the answer
-    answer(acts, { option: "recheck" }, "athena will re-check it");
-  } else if (pill.dataset.option === "dismiss") answer(acts, { option: "dismiss" }, "Dismissed");
+  else if (awaiting && pill.dataset.option === "dismiss") answer(acts, { option: "dismiss" }, "Dismissed until it changes", true);
+  else if (pill.dataset.option === "dismiss") answer(acts, { option: "dismiss" }, "Dismissed");
   else if (pill.dataset.option === "recheck") answer(acts, { option: "recheck" }, "athena will re-check it");
   // A PR's sends (a decision's options of the same names are its own, answered below as any option).
   else if (pr && pill.dataset.option === "review-post")
@@ -437,7 +424,7 @@ document.addEventListener("focusout", () => setTimeout(() => tipFor && !tipFor.m
 addEventListener("scroll", hideTip, true);
 addEventListener("resize", hideTip);
 
-// The header's filter, on the main page: typing in Search items hides every row and Awaiting review pill whose
+// The header's filter, on the main page: typing in Search items hides every row whose
 // data-search (its name, title, PR, repo, ticket and workers) lacks one of the words, case-insensitively, as you type;
 // a fold with a match opens while it is on. Escape or an empty box shows them all again. Enter opens the full search
 // (/items), which also finds resolved and archived items.
@@ -445,7 +432,7 @@ const search = document.querySelector(".search input");
 function filter() {
   if (fullItem || searchPage || !search) return;
   const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
-  for (const el of main.querySelectorAll("li.item[data-search], .aprs > li")) {
+  for (const el of main.querySelectorAll("li.item[data-search]")) {
     const hay = [el, ...el.querySelectorAll("[data-search]")].map((n) => n.dataset.search || "").join(" ");
     el.hidden = !words.every((w) => hay.includes(w));
   }
