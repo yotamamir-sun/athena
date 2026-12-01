@@ -280,7 +280,8 @@ that status, the watch, review and the dashboard read. It sends the turn back (`
 
 - nothing was filed this turn;
 - a DONE or DONE_WITH_CONCERNS has no `--verify "... -> pass"`, its worktree is gone, its `head` is not the worktree's
-  HEAD, or the repo is on GitHub and the report has no PR URL (unless the brief says no PR).
+  HEAD, or the repo is on GitHub and the report has no PR URL (unless the worker was spawned with `--no-pr`, or the brief
+  says no PR).
 
 BLOCKED, NEEDS_CONTEXT and IN_PROGRESS need only the report; IN_PROGRESS rests as idle and wakes no one. Every Stop and
 every new prompt uses up what was filed, so a turn sent back files again. The gate sends a turn back at most three

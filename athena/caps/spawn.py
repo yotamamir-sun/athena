@@ -219,7 +219,7 @@ def _wait_started(backend, record, timeout):
 
 def spawn(ctx, repo, branch, name, brief_path=None, goal=None, prompt=None, linear=None, title=None, model=None,
           effort=None, force=False, setup=True, ultracode=False, workflow_size=None, brief_check=True, gate=True,
-          fetch=True, timeout=120.0, system_prompt=None, force_budget=False, agent="claude", window_words=None) -> dict:
+          fetch=True, timeout=120.0, system_prompt=None, force_budget=False, agent="claude", window_words=None, no_pr=False) -> dict:
     repo = Path(os.path.expanduser(str(repo))).resolve()
     agent = agent or "claude"
     _check_agent(agent, ultracode)
@@ -287,6 +287,8 @@ def spawn(ctx, repo, branch, name, brief_path=None, goal=None, prompt=None, line
         record["agent"] = agent
     if ultracode:
         record.update(ultracode=True, workflow_size=workflow_size)
+    if no_pr:
+        record["no_pr"] = True  # its work is done without a PR by design: the gate takes a DONE without one, the dash shows it Ready
     if skipped:
         record["brief_check_skipped"] = skipped
     if brief_path and briefs:
@@ -499,6 +501,8 @@ def _configure(p):
     p.add_argument("--skip-brief-check", action="store_true")
     p.add_argument("--no-fetch", action="store_true")
     p.add_argument("--no-gate", action="store_true", help="no report gate for this worker")
+    p.add_argument("--no-pr", action="store_true",
+                   help="its work is done without a PR by design (fork work, research): it may report DONE with none")
     p.add_argument("--timeout", type=float, default=120.0)
     p.add_argument("--json", action="store_true")
 
@@ -521,7 +525,7 @@ def _run(args):
     out = spawn(caps.CTX, args.repo, args.branch, args.name, args.brief, args.goal, args.prompt, args.linear, args.title,
                 args.model, args.effort, args.force, not args.no_setup, args.ultracode, args.workflow_size,
                 not args.skip_brief_check, not args.no_gate, not args.no_fetch, args.timeout,
-                force_budget=args.force_budget, agent=args.agent, window_words=args.label)
+                force_budget=args.force_budget, agent=args.agent, window_words=args.label, no_pr=args.no_pr)
     _say_trust(out)
     if args.json:
         print(json.dumps(out, indent=1))

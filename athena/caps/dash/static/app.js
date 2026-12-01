@@ -343,6 +343,9 @@ main.addEventListener("click", (e) => {
     answer(acts, { option: "auto-merge", head: pill.dataset.head }, "athena will mark it ready and turn on auto-merge");
   else if (pill.dataset.option === "go") answer(acts, { option: "go", head: pill.dataset.head }, "Merge go sent to athena");
   else if (pill.dataset.option === "undo-default") answer(acts, { option: "undo-default" }, "athena will take it back", true);
+  // A finished --no-pr worker's Done: athena merges its branch if need be and retires it, so its row goes.
+  else if (acts.dataset.item?.startsWith("w-") && pill.dataset.option === "retire")
+    answer(acts, { option: "retire" }, "Done: athena will retire it", true);
   else if (pill.matches(".rec")) answer(acts, { option: pill.dataset.option }, "Rec taken: athena has it");
   else answer(acts, { option: pill.dataset.option }, `“${label}” sent to athena`);
 });

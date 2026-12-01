@@ -27,7 +27,7 @@ def _lost_report(worker, hook, state) -> dict:
     if filed and state != "exited" and not hooks.newest_message(transcript).strip():
         return {}
     report = filed["report"] if filed else hooks.report_in(transcript)
-    if not report or hooks.refusal("", report, worker["path"], store.path("briefs", f"{worker['name']}.md")):
+    if not report or hooks.refusal("", report, worker["path"], store.path("briefs", f"{worker['name']}.md"), name=worker["name"]):
         return {}
     settled, _ = hooks.next_state(state, {"hook_event_name": "Stop"}, {"report": report})
     return {"report": report, "state": state if state == "exited" else settled, "from": "filed" if filed else "transcript"}

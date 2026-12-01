@@ -15,6 +15,26 @@ block keeps the bare name, by which athena checks it types into the right one. N
   in one line (`window 'a' relabelled 'a · rule on session'`); a worker from before window labels gets the words of its title
   or branch. A label a person gave a window is theirs and stays; HQ's window is not touched.
 
+## `athena spawn --no-pr`
+
+For a worker whose work is complete without a PR by design: fork work HQ merges itself, research, a branch pushed for
+someone else. The flag is kept in the ledger's spawn record as `no_pr: true`.
+
+- **Its report.** The report gate takes its DONE or DONE_WITH_CONCERNS with no PR, even on GitHub (`athena report` and the
+  Stop hook alike). Everything else still holds: `--verify "... -> pass"` at the worktree's HEAD, filed this turn. It never
+  files BLOCKED to say its work is complete, so the watch rings HQ with `<w> report DONE` and `state ...->done`, never
+  `->blocked`.
+- **On the dash.** Once it has reported DONE or DONE_WITH_CONCERNS, and has not started on anything since, its row is under
+  Ready for you, whether its Claude is still there or has exited: labelled `done, no PR` (or `done with concerns, no PR`),
+  with a Done button beside Discuss and Reply. It is never under Needs you for being finished; a real BLOCKED or a
+  permission prompt still is.
+- **Done.** The button queues an answer for its worker (`option: retire`), and the row leaves the page while HQ has it
+  (back, saying so, if HQ has not taken it up within 10 minutes). In `athena ask queue` it is an entry with `worker` and
+  `option` `{"id": "retire", "label": "Done", "do": "retire"}`: HQ merges the worker's branch if it is not merged yet, then
+  runs `athena retire <w>`.
+- **A brief that says "no PR"** also lets a DONE go without one, as before; `--no-pr` says it in the ledger, where the dash
+  reads it too.
+
 ## `athena spawn --agent pi`
 
 A worker runs Claude Code unless HQ asks for Pi at spawn time:
@@ -65,7 +85,7 @@ athena report --status DONE|DONE_WITH_CONCERNS|IN_PROGRESS|BLOCKED|NEEDS_CONTEXT
 - **Who:** the worker named by `ATHENA_WORKER`, which spawn sets in the worker's environment. Anywhere else it refuses.
 - **What it fills in:** `head` is the worktree's `git rev-parse HEAD` (the worktree on record in the ledger, else the current folder), and `pr` is the open PR for the worktree's branch, asked of `gh` only when `origin` is on GitHub. No open PR, or a repo off GitHub, leaves it empty. If `gh` cannot say, the PR is left empty and the command prints why.
 - **What it writes:** the report, with the same fields a typed line had (`status`, `pr`, `head`, `verify`, `decisions`, `concerns`), goes into the worker's status file `workers/<name>.json` as `filed`, under the hook's own lock. `--summary` stands in for the worker's last words. Without it, the final chat message is the summary.
-- **When it counts:** at the turn's Stop. The report gate takes in the report filed this turn and moves it to `report`, the field status, watch, review and the dash read. A turn with none filed is sent back, as before. A DONE or DONE_WITH_CONCERNS still needs `--verify "... -> pass"` at the worktree's HEAD, and a PR when the repo is on GitHub. Every Stop uses up what was filed, accepted or sent back, and so does a new prompt. A turn that is sent back, or that goes on after another Stop hook, needs a new filing.
+- **When it counts:** at the turn's Stop. The report gate takes in the report filed this turn and moves it to `report`, the field status, watch, review and the dash read. A turn with none filed is sent back, as before. A DONE or DONE_WITH_CONCERNS still needs `--verify "... -> pass"` at the worktree's HEAD, and a PR when the repo is on GitHub, unless the worker was spawned with `--no-pr` (above). Every Stop uses up what was filed, accepted or sent back, and so does a new prompt. A turn that is sent back, or that goes on after another Stop hook, needs a new filing.
 - **Refusals:** a DONE the gate would refuse is not filed. The command prints the gate's reason and exits 1, so the worker can fix it and file again.
 - **Output:** one line, `report filed: <STATUS> @ <head>, pr <url|none>, verify <...>`, which is what a goal evaluator reading the transcript sees.
 

@@ -210,6 +210,7 @@ class Worker:
     updated: float = 0.0
     goal_pending: bool = False
     agent: str = "claude"  # what it runs: claude, or pi
+    no_pr: bool = False  # spawned with --no-pr: its work is complete without a PR by design
 
 
 @dataclass
@@ -654,7 +655,7 @@ def fold_ledger(events) -> List[Worker]:
     return [Worker(name=n, linear=s_(recs[n], "linear"), title=s_(recs[n], "title"), repo=s_(recs[n], "repo"),
                    branch=s_(recs[n], "branch"), state=s_(recs[n], "state"), spawned=n_(recs[n], "spawned"),
                    updated=n_(recs[n], "updated"), goal_pending=truthy(recs[n].get("goal_pending")),
-                   agent=s_(recs[n], "agent") or "claude") for n in order]
+                   agent=s_(recs[n], "agent") or "claude", no_pr=truthy(recs[n].get("no_pr"))) for n in order]
 
 
 def last_request(path) -> float:
