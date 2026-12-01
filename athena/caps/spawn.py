@@ -219,7 +219,7 @@ def _wait_started(backend, record, timeout):
 
 def spawn(ctx, repo, branch, name, brief_path=None, goal=None, prompt=None, linear=None, title=None, model=None,
           effort=None, force=False, setup=True, ultracode=False, workflow_size=None, brief_check=True, gate=True,
-          fetch=True, timeout=120.0, system_prompt=None, force_budget=False, agent="claude") -> dict:
+          fetch=True, timeout=120.0, system_prompt=None, force_budget=False, agent="claude", window_words=None) -> dict:
     repo = Path(os.path.expanduser(str(repo))).resolve()
     agent = agent or "claude"
     _check_agent(agent, ultracode)
@@ -282,7 +282,7 @@ def spawn(ctx, repo, branch, name, brief_path=None, goal=None, prompt=None, line
     label = label_for(name, title, linear, branch)
     record = {"repo": str(repo), "branch": branch, "path": os.path.join(os.path.realpath(path.parent), path.name),
               "linear": linear, "title": title, "model": model, "effort": effort, "backend": backend.name,
-              "label": label}
+              "label": label, "window_words": agents.window_words(title, linear, branch, window_words)}
     if agent != "claude":
         record["agent"] = agent
     if ultracode:
@@ -338,7 +338,8 @@ def _start_pi(backend, name, label, path, brief, gate, repo, model, effort, syst
         os.replace(old, old.with_name(f"{name}.json.prev"))
     if progress := caps.get("progress"):  # nothing draws a band for Pi, and none is left from a worker of the same name
         progress.fresh(name)
-    place = agents.start(backend, name, label, path, record["agent_args"], pi_env(name, brief, gate, repo), repo=repo, agent="pi")
+    place = agents.start(backend, name, label, path, record["agent_args"], pi_env(name, brief, gate, repo), repo=repo, agent="pi",
+                         window=agents.window_label(name, record))
     record.update(space=place.space, window=place.window, block=place.block)
     ledger.append("update", name, space=place.space, window=place.window, block=place.block, agent_args=record["agent_args"],
                   pi_session=record["pi_session"], setup_log=record.get("setup_log"))
@@ -358,7 +359,8 @@ def _start_claude(backend, name, label, path, brief, gate, ultracode, workflow_s
         os.replace(old, old.with_name(f"{name}.json.prev"))
     if progress := caps.get("progress"):  # and its band starts from nothing
         progress.fresh(name)
-    place = agents.start(backend, name, label, path, record["claude_args"], claude_env(name, repo), repo=repo)
+    place = agents.start(backend, name, label, path, record["claude_args"], claude_env(name, repo), repo=repo,
+                         window=agents.window_label(name, record))
     record.update(space=place.space, window=place.window, block=place.block)
     ledger.append("update", name, space=place.space, window=place.window, block=place.block, claude_args=record["claude_args"],
                   setup_log=record.get("setup_log"))
@@ -484,6 +486,7 @@ def _configure(p):
     p.add_argument("--prompt", help="a plain first prompt instead of a /goal")
     p.add_argument("--linear")
     p.add_argument("--title")
+    p.add_argument("--label", help="the few words after its name on its Rex window (default: its title's first words, lowercased)")
     p.add_argument("--agent", choices=agents.AGENTS, default="claude",
                    help="what the worker runs: claude (the default), or pi (Pi with its own default model, e.g. DeepSeek)")
     p.add_argument("--model", help="Claude's model; with --agent pi, passed to Pi's --model as written (else Pi's own default)")
@@ -518,7 +521,7 @@ def _run(args):
     out = spawn(caps.CTX, args.repo, args.branch, args.name, args.brief, args.goal, args.prompt, args.linear, args.title,
                 args.model, args.effort, args.force, not args.no_setup, args.ultracode, args.workflow_size,
                 not args.skip_brief_check, not args.no_gate, not args.no_fetch, args.timeout,
-                force_budget=args.force_budget, agent=args.agent)
+                force_budget=args.force_budget, agent=args.agent, window_words=args.label)
     _say_trust(out)
     if args.json:
         print(json.dumps(out, indent=1))

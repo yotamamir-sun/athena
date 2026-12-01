@@ -2,6 +2,19 @@
 
 `athena --help` lists every command, and each has `--help`. This page covers the ones whose behaviour is more than their help line.
 
+## `athena spawn --label "<2-4 words>"`
+
+Spawn labels the worker's Rex window itself, as `<name> · <a few words>` (for example `plt-7863 · rule on session`); its
+block keeps the bare name, by which athena checks it types into the right one. Nobody renames a worker's window by hand.
+
+- **The words.** `--label` as written, else the `--title`'s first four words, lowercased, with the `--linear` id dropped
+  (`--title "Session filter on Detections"` gives `session filter on detections`), else the branch's. They are kept in the
+  ledger's spawn record as `window_words`.
+- **Kept.** `athena relaunch` and a revive after a Rex restart leave the window labelled as before, and put the label back on
+  one left bare. The watch's sessions tick gives any live worker's window that shows only its bare name its label back, said
+  in one line (`window 'a' relabelled 'a · rule on session'`); a worker from before window labels gets the words of its title
+  or branch. A label a person gave a window is theirs and stays; HQ's window is not touched.
+
 ## `athena spawn --agent pi`
 
 A worker runs Claude Code unless HQ asks for Pi at spawn time:
@@ -84,6 +97,7 @@ with revive's own launch-script code.
   runs the script. The new block goes on record (a ledger `update` with `block`, `window`, `space`; for HQ, `hq.json` with
   its `session` too) before the old block closes, so `status`, `screen` and the watch follow it. The new block opens before
   the old Claude exits because a Claude can be its block's own program, whose exit ends the block and, with it, its window.
+  A worker's window keeps its `<name> · <words>` label (one left bare gets it back); a new window carries it too.
 - **Busy.** A turn is never cut. Mid-turn, blocked, typed into or with background work: `--if-idle` skips it and says so (exit
   3); without it, it gets 120s to go quiet, then is skipped. A Claude stuck retrying a refused connection counts as idle: it is
   interrupted, relaunched, and told to carry on. Quiet is asked again just before `/exit`; while nothing was sent, a busy one

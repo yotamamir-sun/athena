@@ -161,7 +161,7 @@ def tick(ctx, now):
         return []
     told = store.read_dict(store.path("run", "orphans-told.json")).get("ids") or []
     rows = refresh(ctx, now).get("sessions") or []
-    relabelled = relabel(ctx, rows)
+    relabelled = relabel(ctx, rows) + relabel_windows(ctx)
     if relabelled:
         rows = refresh(ctx, now).get("sessions") or []
     left = [r["id"] for r in rows if r["kind"] == "orphan"]
@@ -189,6 +189,31 @@ def relabel(ctx, rows) -> list:
             continue
         lines.append(Line(f"session {row.get('label')!r} relabelled {want}: it is the repo's, shared by {', '.join(row['owners'])}",
                           "routine", row["owner"]))
+    return lines
+
+
+def relabel_windows(ctx) -> list:
+    """Every live worker's window is labelled `<name> · <a few words>` (agents.window_label). One that shows only its bare name, made
+    before window labels or left bare by a relaunch or a restart, gets its label back, said in one line. A label a person gave it
+    is theirs and stays; HQ's window is not a worker's."""
+    from athena.caps.watch import Line
+    by_space = {}
+    for worker in ledger.live():
+        if worker.get("backend") == ctx.backend.name and worker.get("space") and worker.get("window"):
+            by_space.setdefault(worker["space"], []).append(worker)
+    lines = []
+    for space, workers in by_space.items():
+        try:
+            windows = ctx.backend.windows(space)
+        except (BackendError, OSError, ValueError):  # tried again next tick
+            continue
+        for worker in workers:
+            try:
+                want = agents.mend_window_label(ctx.backend, worker, windows)
+            except (BackendError, OSError, ValueError):
+                continue
+            if want:
+                lines.append(Line(f"window {worker['name']!r} relabelled {want!r}", "routine", worker["name"]))
     return lines
 
 
