@@ -589,6 +589,7 @@ def place_move(v: View, it: Item, m):
         if sent(v, it.raw_pr):
             if m.kind != "awaiting":  # sent since the watch last looked: the page reads the post itself
                 it.label = "awaiting review · " + ", ".join(it.raw_pr.requested)
+                it.raw_pr = replace(it.raw_pr, move=replace(m, label=it.label, kind="awaiting", needs=False))
             v.awaiting_rows.append(it)
             return
         m = replace(m, label=UNSENT, kind="unrequested", needs=True)

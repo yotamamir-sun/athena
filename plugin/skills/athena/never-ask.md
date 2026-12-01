@@ -12,6 +12,7 @@ dir's file wins. Each "never ask" entry is a step athena takes itself and report
 - **CI reruns and flake triage**: `gh run rerun <id> --failed` once for a flake; a real failure is routed like any
   reported issue.
 - **Undrafting after HQ's review passed** (`gh pr ready`), where the human has said ready PRs go out on their own.
+  Undrafting is not sending it for review: it never requests reviewers or posts the PR in #open-prs (see below).
 - **Removing a label the human said athena may always remove** (a suspended-environment label, say). The label goes
   in this file's state-dir copy, by name.
 - **Cloud sign-ins that the human approves in the browser** anyway (`aws sso login --profile <p>`): run it in the
@@ -28,6 +29,8 @@ dir's file wins. Each "never ask" entry is a step athena takes itself and report
 - Security, auth, billing, data migrations, deleting data, writes to production.
 - Posting outside the repo (Slack, email, a ticket in someone else's project) without a standing go for that kind
   of post. A standing go is written in the state dir's `never-ask.md` or `standing-orders.md`, in the human's words.
+- Sending a PR for review: requesting reviewers or posting it in #open-prs happens only on the human's click (Review +
+  post, or Request reviewers), for that PR. No standing go covers it, and an undraft is not one.
 - Merges in the repos listed in `human_merge_repos`, and every merge without the human's go for that PR.
 - Anything that changes the direction the human set: scope, a PR split, a feature flag, a new ticket they did not
   ask for.

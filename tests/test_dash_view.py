@@ -1155,6 +1155,7 @@ class OpenPRs(DashCase):
         v = build(state.Store(d).load(), FIXTURE_NOW, "acme")
         self.assertEqual(row_keys(v.awaiting), "acme/web#20", "requested and posted")
         self.assertEqual(v.awaiting[0].label, "awaiting review · kim")
+        self.assertEqual((v.awaiting[0].raw_pr.move.kind, v.awaiting[0].raw_pr.move.needs), ("awaiting", False), "an item reads it as sent")
         self.assertTrue(len(v.needs_you) == 1 and v.needs_you[0].pr.url == "https://github.com/acme/web/pull/21",
                         f"requested, not posted: {v.needs_you}")
 
