@@ -76,6 +76,16 @@ def _queued(data) -> bool:
     return False
 
 
+def _queue_check(data):
+    """The bot queue's `merge-queue` status on the head as {state, at}, or None. gh's rollup leaves its description out, so whether
+    it says the PR left the queue is read apart (follow.queue_drops), once per new `at`."""
+    for check in data.get("statusCheckRollup") or []:
+        if _QUEUE_CHECK.match(check.get("name") or check.get("context") or ""):
+            return {"state": str(check.get("conclusion") or check.get("state") or check.get("status") or "").upper(),
+                    "at": str(check.get("startedAt") or check.get("createdAt") or "")}
+    return None
+
+
 def _teammate_reviewed_at(data) -> str:
     """When a teammate last reviewed the PR (ISO time), or "": never the author's own review, a bot's or an account with no association."""
     author = str((data.get("author") or {}).get("login") or "").lower()
@@ -103,7 +113,7 @@ def reduce(data: dict) -> dict:
                                       for r in data.get("reviewRequests") or []) if n],
             "reviews": {r["author"]["login"]: r.get("state") for r in data.get("latestReviews") or []
                         if (r.get("author") or {}).get("login")},
-            "teammate_reviewed_at": _teammate_reviewed_at(data), "queued": _queued(data), "author": owner,
+            "teammate_reviewed_at": _teammate_reviewed_at(data), "queued": _queued(data), "queue": _queue_check(data), "author": owner,
             "auto_merge": bool(data.get("autoMergeRequest")), "base": data.get("baseRefName"),
             "branch": data.get("headRefName"), "merge_state": data.get("mergeStateStatus"), "created": data.get("createdAt") or ""}
 
