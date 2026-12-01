@@ -189,16 +189,15 @@ def forget_repo_session(space):
     store.write_json(_repo_sessions(), {k: v for k, v in known.items() if v != space})
 
 
-def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude", window=None) -> Place:
-    """In a new window of the same space when it still exists, else in a new space. Its block carries its name, its window
-    `window` (else its name). The old block stays open: the caller records the new place, then closes it with close_replaced."""
-    window = window or name
+def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude") -> Place:
+    """In a new window of the same space when it still exists, else in a new space. Its window and block carry its name.
+    The old block stays open: the caller records the new place, then closes it with close_replaced."""
     pid_file(name).unlink(missing_ok=True)
     run = ["/bin/sh", str(launcher(name, cwd, argv, env, agent))]
     known = {s["id"] for s in backend.spaces()}
     if record.get("space") in known:
-        return backend.new_window(record["space"], cwd, run, window_label=window, block_label=name, focus=True)
-    return backend.create(label or name, cwd, run, block_label=name, window_label=window)
+        return backend.new_window(record["space"], cwd, run, window_label=name, block_label=name, focus=True)
+    return backend.create(label or name, cwd, run, block_label=name, window_label=name)
 
 
 def close_replaced(backend, record, place):
