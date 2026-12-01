@@ -6,7 +6,7 @@ import shutil
 from harness import ROOT, Case
 
 from athena.caps.dash import page, server, state, tickets, view
-from athena.caps.dash.state import PR, Ask, Move, Snapshot, Watch, WatchWorker, Worker
+from athena.caps.dash.state import PR, Ask, Hook, Move, Snapshot, Watch, WatchWorker, Worker
 
 FIXTURE = ROOT / "tests" / "fixtures" / "dash" / "tickets"
 NOW = 1791500000
@@ -102,6 +102,17 @@ class RowLinks(Case):
                      asks=[Ask(id="a1", kind="request", next="worker", name="Fix it", text="Fix it", pr="acme/web#8", workers=["w1"],
                                created=NOW - 60, updated=NOW - 60)])
         self.assertIn(pr_link(8), line_of(row_of(rendered(s), "w-w1")))
+
+    def test_the_items_pr_on_a_worker_row_is_shown_only(self):
+        """The item's PR is linked on the worker row's line, nothing more: the row still waits on its idle worker, not the PR's CI."""
+        s = Snapshot(hooks={"w1": Hook(state="idle")}, workers=[Worker(name="w1", state="live", updated=NOW)],
+                     watch=Watch(ts=NOW, prs={"acme/web#8": open_pr(8, checks="pending")}),
+                     asks=[Ask(id="a1", kind="request", next="worker", name="Fix it", text="Fix it", pr="acme/web#8", workers=["w1"],
+                               created=NOW - 60, updated=NOW - 60)])
+        v = view.build(s, NOW, "acme")
+        row = next(it for it in v.waiting if it.id == "w-w1")
+        self.assertEqual((row.reason, row.nudge, row.pr), (view.WAIT_IDLE, True, None))
+        self.assertIn(pr_link(8), line_of(page.Page(NOW).item(row)))
 
     def test_the_meta_line_keeps_the_prs_state_not_its_number(self):
         """The line says the PR; the meta line, which gives way to the pills, keeps only how it stands."""

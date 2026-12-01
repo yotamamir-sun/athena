@@ -146,6 +146,11 @@ class Item:
     need: str = ""  # an item's "Needed from you" line, in Needs you and Ready for you
     carried: Optional[Actions] = None  # an item's PR's buttons (item pr:<key>), the PR's own row's, on the item's row and full view
     links: List[Tuple[str, str]] = field(default_factory=list)  # its tickets and their Linear URLs (link_tickets), for its line
+    item_pr: Optional[PRView] = None  # a worker row with no PR, showing an item's: that item's --pr, linked on its line and nowhere else
+
+    def line_pr(self) -> Optional[PRView]:
+        """The PR its line links: its own, else the PR of the item it shows."""
+        return self.pr if self.pr is not None else self.item_pr
 
     def ticket_links(self) -> List[Tuple[str, str]]:
         """The tickets its line links: each it belongs to (link_tickets), else the one its worker's --linear names."""
@@ -454,7 +459,7 @@ def place_items(v: View, s: Snapshot, now: float):
                     row.title = row.name
                 row.name, row.href, row.item, row.next = it.name, it.href, a.id, a.next
                 if row.pr is None and row.raw_pr is None:
-                    row.pr = it.pr  # a worker with no PR yet: the item's, so the row still links it
+                    row.item_pr = it.pr  # a worker with no PR yet links the item's, for display only
                 row.finds += it.finds  # its ticket stays the ledger's `linear`: a worker's name is not a ticket
                 continue
         if a.kind == "result" or a.next == "you":

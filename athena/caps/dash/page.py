@@ -379,11 +379,11 @@ class Page:
                            f'{e(t)}</a>')
             else:
                 out.append(f'<span class="ticket">{e(t)}</span>')
-        p = it.pr
+        p = it.line_pr()
         if p is not None and p.url:
             num = p.text.split(" ", 1)[0]
-            out.append(f'<a class="pr" href="{u(p.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open PR {e(num)} on GitHub">'
-                       f'{e(p.text)}</a>')
+            label = f"Open PR {num} on GitHub" if num.startswith("#") else "Open its PR on GitHub"
+            out.append(f'<a class="pr" href="{u(p.url)}" target="_blank" rel="noopener noreferrer" aria-label="{e(label)}">{e(p.text)}</a>')
         return f'<span class="refs">{"".join(out)}</span>' if out else ""
 
     def split(self, parts) -> str:
