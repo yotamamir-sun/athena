@@ -1255,7 +1255,7 @@ class NeededFromYou(DashCase):
         a.pr = "acme/web#20"
         v = build(Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": self.approved()})), FIXTURE_NOW, "acme")
         it = find(v.needs_you, "a1")
-        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done reply")
         self.assertEqual(it.need, "Approved and green: click Auto-merge or Merge", "the PR's state says what is needed")
         carried = v.actionable["pr:acme/web#20"]
         self.assertTrue(carried.allows("auto-merge") and carried.head == "sha20", carried)
@@ -1275,7 +1275,7 @@ class NeededFromYou(DashCase):
         s = Snapshot(asks=[a], hooks={}, workers=[Worker(name="w1", state="live")])
         s.watch = Watch(ts=FIXTURE_NOW, workers={"w1": WatchWorker(pr=self.approved())})
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done reply")
         self.assertTrue(v.actionable["pr:acme/web#20"].allows("auto-merge"))
 
     def test_sent_auto_merge_leaves_the_item_row_saying_so(self):
@@ -1284,7 +1284,7 @@ class NeededFromYou(DashCase):
         s = Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": self.approved()}))
         s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="auto-merge", status="queued")]
         v = build(s, FIXTURE_NOW, "acme")
-        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr done", "a queued auto-merge holds Merge too, as on the PR row")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr done reply", "a queued auto-merge holds Merge too, as on the PR row")
         self.assertEqual(find(v.needs_you, "a1").sent, "auto-merge sent")
 
     def test_no_buttons_where_the_pr_is_not_the_humans_move(self):
@@ -1293,7 +1293,7 @@ class NeededFromYou(DashCase):
         on = self.approved(auto_merge=True)
         on.move = Move(label="approved · auto-merge on", kind="queued", needs=False, athena_merges=True)
         v = build(Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": on})), FIXTURE_NOW, "acme")
-        self.assertEqual(self.row_pills(v, "ask-a1"), "done")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "done reply")
         self.assertIsNone(v.actionable.get("pr:acme/web#20"))
 
     def test_a_pr_the_view_holds_back_lends_no_buttons(self):
@@ -1304,7 +1304,7 @@ class NeededFromYou(DashCase):
         s.stacks = [Stack(repo="acme/web", prs=[19, 20])]
         v = build(s, FIXTURE_NOW, "acme")
         self.assertIn("pr-acme-web-20", [it.id for it in v.in_progress], "held behind #19")
-        self.assertEqual(self.row_pills(v, "ask-a1"), "done")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "done reply")
         self.assertNotIn("pr:acme/web#20", v.actionable, "the server refuses a go for it")
         p = awaiting_pr(20, "main", "no reviewer requested", "unrequested", True)
         p.move.athena_merges = True
@@ -1312,7 +1312,7 @@ class NeededFromYou(DashCase):
         s.asks, s.dismissed = [a], {"acme/web#20": state.Dismissal(head="sha20", review="posted in #open-prs")}
         v = build(s, FIXTURE_NOW, "acme")
         self.assertEqual(v.awaiting, [], "dismissed")
-        self.assertEqual(self.row_pills(v, "ask-a1"), "done")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "done reply")
 
     def test_a_result_athena_moves_next_still_says_read_it(self):
         r = item("a1", "result", "athena", "Report", "The report", FIXTURE_NOW - 60)
