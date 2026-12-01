@@ -122,9 +122,11 @@ NOTES: <repo quirks, people to avoid pinging, model choice>
 
 ```
 athena spawn --repo <path> --branch <gitBranchName> --name <name> --linear <ABC-112> \
-  --title "<short title>" --brief <state>/drafts/<name>.md [--ultracode [--workflow-size <size>] | --agent pi] \
+  --title "<short title>" [--label "<2-4 words>"] --brief <state>/drafts/<name>.md [--ultracode [--workflow-size <size>] | --agent pi] \
   --goal "<NAME> is done when: (1) each ACCEPTANCE item in the brief is shown met in this transcript, (2) <VERIFY> was run and its passing output is shown, (3) the branch is pushed and a draft PR exists with its URL printed, (4) a report is filed with athena report. If a FORBIDDEN item, a missing credential or an ambiguity the brief does not settle stops you, file a report whose status is BLOCKED. Stop after <TIMEBOX>."
 ```
+
+**The window label is spawn's.** `athena spawn` labels the worker's Rex window `<name> · <2-4 words>` itself, from `--label` or else the `--title`'s first words, lowercased; relaunch and revive keep it, and the watch puts it back on any live worker's window that shows only its bare name. Never rename a worker's window after a spawn (`rex window rename`): that standing order is retired. Give `--label` when the title's first words don't say what the work is.
 
 `athena spawn` adds the rest itself: the brief's path, that the report filed with `athena report` is the report and meets the goal whatever its status (so a BLOCKED report with a question ends the turn instead of looping), that merging, approvals, undrafting and checks the worker cannot fix are out of scope, and that SendMessage is tried once. Never add a SendMessage requirement, an outcome after DONE or a typed ATHENA-REPORT line to the condition: `athena brief check --goal` refuses all three. Each worker also runs a report hook: a turn cannot end without a report filed during it, nor DONE without VERIFY passing at its HEAD, so a worker that stops early comes back to you as a report, not silence. A worker files its report with `athena report` (docs/commands.md), never in the chat, and ends with a short plain summary: read the report in `athena status <w>`.
 

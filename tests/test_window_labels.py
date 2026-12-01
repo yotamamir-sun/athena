@@ -110,6 +110,20 @@ class Watch(Spawned):
         self.assertEqual(window_of(a), "a", "not a live worker's")
 
 
+class Docs(Case):
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_commands_and_the_skill_say_spawn_labels_the_window_itself(self):
+        commands = (self.ROOT / "docs" / "commands.md").read_text()
+        self.assertIn('## `athena spawn --label "<2-4 words>"`', commands)
+        self.assertIn("Spawn labels the worker's Rex window itself", commands)
+        skill = (self.ROOT / "plugin" / "skills" / "athena" / "SKILL.md").read_text()
+        launch = skill[skill.index("### 2b. Launch"):skill.index("## 3. Reacting")]
+        self.assertIn("**The window label is spawn's.**", launch)
+        self.assertIn("that standing order is retired", launch)
+        self.assertIn('[--label "<2-4 words>"]', launch)
+
+
 class Relaunch(RelaunchCase):
     def labelled(self, name, words):
         ledger.append("update", name, window_words=words)

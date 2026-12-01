@@ -124,7 +124,10 @@ A **space** is a Rex session, a **window** is a tab in it, and a **block** is a 
 - **HQ** has its own session, whose session, window and block are all labelled `athena` (`config.hq_name()`, or
   `ATHENA_HQ`). HQ's session is moved to the front of the list.
 - **Each repo** has one session, labelled with the repo folder's name, found or made by spawn and recorded in
-  `run/repo-sessions.json`. Each worker is a window in its repo's session, labelled with the worker's name.
+  `run/repo-sessions.json`. Each worker is a window in its repo's session, labelled `<name> · <a few words>`
+  (`agents.window_label`: spawn's `--label`, else its title's first words, kept in the ledger as `window_words`); its
+  block carries the bare name. Relaunch and revive keep the window's label, and the sessions tick gives a live worker's
+  window that shows only its bare name its label back (`relabel_windows`).
 - The ledger records each worker's space, window and block.
 
 A repo's session is every worker's on it, so a worker never renames it (REX-LABEL). Rex's own SessionStart hook tells
