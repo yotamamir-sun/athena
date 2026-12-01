@@ -539,8 +539,8 @@ QUEUE_WAIT = 3600  # a flake drop whose head is still not green this long after 
 PR_CI = "~/.claude/skills/pr-ci/pr_ci.py"
 PR_CI_TIMEOUT = 180
 REQUEUE_TIMEOUT = 300  # the script tries the VPN-only queue page three times, with pauses
-PR_CI_VERDICTS = {0: "READY", 1: "FAILING", 2: "DIRTY", 3: "NO-CHECKS", 4: "UNKNOWN-EXTERNAL", 5: "CLOSED", 8: "STALLED",
-                  10: "PENDING"}
+_VERDICT = re.compile(r"^VERDICT ([A-Z][A-Z-]{1,19})\b", re.M)  # pr-ci's verdict, read from what it says and not its exit code:
+# a crash inside it (gh down, a traceback) exits 1 too, and is no FAILING
 _LEFT = re.compile(r"^\s*left the merge queue\b\s*:?\s*(.*)$", re.I | re.S)
 
 
@@ -601,7 +601,9 @@ def queue_drops(prs, targets, last, now, suppress) -> tuple:
     `<w|owner/repo#n> left queue #<n>: <why>`, in words from a fixed set (the queue's own text goes to the suppressed log). A head
     already on its base was merged, not dropped. Kept in run/requeues.json, written again right after each requeue."""
     from athena.caps.watch import Line
-    repos, state, lines = queue_repos(), {}, []
+    repos, lines = queue_repos(), []
+    state = {key: entry for key, entry in last.items()  # every PR's count stays on disk while another's is worked on, and a PR
+             if isinstance(entry, dict) and now - float(entry.get("ts") or 0) < FOLLOW_RETIRED}  # unseen for a fetch keeps its own
 
     def save():
         store.write_json(_queue_file(), state)
@@ -613,6 +615,7 @@ def queue_drops(prs, targets, last, now, suppress) -> tuple:
         head, check = str(p.get("head") or ""), p.get("queue") if isinstance(p.get("queue"), dict) else {}
         before = last.get(key) if isinstance(last.get(key), dict) else {}
         entry = state[key] = dict(before) if before.get("head") == head else {"head": head, "requeues": 0}
+        entry["ts"] = now
         if not head or not check or check.get("state") == "SUCCESS":
             continue
         try:
@@ -633,7 +636,10 @@ def queue_drops(prs, targets, last, now, suppress) -> tuple:
                 continue
             lines.extend(_queue_step(prs, entry, key, int(number), worker, p, now, save, suppress))
         except Exception as exc:  # one PR GitHub or pr-ci cannot say about keeps what it had, and is asked again next fetch
-            state[key] = before
+            if before:
+                state[key] = before
+            else:
+                state.pop(key, None)
             suppress(f"{key} queue drop not read", f"{type(exc).__name__}: {exc}"[:200])
     save()
     return state, [Line(text, kind, worker or "", lid) for text, kind, worker, lid in lines]
@@ -660,14 +666,18 @@ def _queue_step(prs, entry, key, number, worker, p, now, save, suppress) -> list
         code, said = pr_ci(str(number), "--repo", slug, "--sha", entry["head"], timeout=PR_CI_TIMEOUT)
     except Exception as exc:  # the door shut, no python3, a timeout: asked again next fetch, and an hour of it wakes HQ
         suppress(f"{key} pr-ci not run", f"{type(exc).__name__}: {exc}"[:200])
-        code = None
-    verdict = PR_CI_VERDICTS.get(code) if code is not None else "PENDING"
+        code, said = None, ""
+    found = _VERDICT.search(said)
+    verdict = found[1] if found else None
+    if verdict is None:  # it said no verdict: it crashed, or never ran. Asked again next fetch, as a head still running is
+        suppress(f"{key} pr-ci gave no verdict", f"exit {code}: {said.replace(chr(10), ' ')[-200:]}")
+        verdict = "PENDING"
     if verdict == "READY":
         try:
             code, said = pr_ci(str(number), "--repo", slug, "--requeue", timeout=REQUEUE_TIMEOUT)
         except Exception as exc:
             code, said = None, f"{type(exc).__name__}: {exc}"
-        if code != 0:
+        if code != 0 or "REQUEUED" not in said:
             suppress(f"{key} requeue failed", said.replace("\n", " ")[:300])
             return line(_why_requeue_failed(said))
         entry["requeues"] = int(entry.get("requeues") or 0) + 1
@@ -690,7 +700,7 @@ def _queue_step(prs, entry, key, number, worker, p, now, save, suppress) -> list
             entry["step"] = "waiting"
             return line("required check failed · waiting for green", "routine")
         return []
-    return line(f"required check failed · pr-ci {verdict or 'failed'}")
+    return line(f"required check failed · pr-ci {verdict}")
 
 
 def _slug_of(repo):

@@ -35,6 +35,8 @@ class QueueDrops(Case):
         """What the stubbed pr_ci.py says: the one-shot verdict's exit code, and --requeue's exit code and output."""
         if verdict is not None:
             (self.stubs / "pr_ci.verdict.code").write_text(str(verdict))
+            word = {0: "READY", 1: "FAILING", 2: "DIRTY", 3: "NO-CHECKS", 10: "PENDING"}[verdict]
+            (self.stubs / "pr_ci.verdict.out").write_text(f"VERDICT {word}\npr=41 head={HEAD[:10]}\n")
         if requeue is not None:
             (self.stubs / "pr_ci.requeue.code").write_text(str(requeue))
         if said is not None:
@@ -164,6 +166,25 @@ class QueueDrops(Case):
         self.assertEqual(self.fetch(), [])
         self.assertEqual(self.requeues(), [])
         self.assertEqual(len(self.pr_ci_calls()), 1)
+
+    def test_pr_ci_crashing_is_no_failure_it_is_asked_again(self):
+        self.drop()
+        (self.stubs / "pr_ci.verdict.code").write_text("1")
+        (self.stubs / "pr_ci.verdict.out").write_text("Traceback (most recent call last):\nRuntimeError: gh api: HTTP 502\n")
+        self.assertEqual(self.fetch(), [("w1 left queue #41: required check failed · waiting for green", "routine")],
+                         "exit 1 with no VERDICT line is a crash, not FAILING")
+        self.pr_ci(verdict=0)
+        self.assertEqual(self.fetch(), [("w1 left queue #41: requeued 1 of 2", "routine")])
+
+    def test_a_pr_missing_from_one_fetch_keeps_its_count(self):
+        self.drop()
+        self.fetch()
+        with self.gh():
+            follow.queue_drops(prs, [], store.read_dict(store.path("run", "requeues.json")), __import__("time").time(), lambda t, w="": None)
+        kept = store.read_dict(store.path("run", "requeues.json"))
+        self.assertEqual(kept[f"{SLUG}#41"]["requeues"], 1, "a PR not followed this one fetch, or not reached yet, keeps its record")
+        self.assertEqual(self.fetch(), [], "so the same drop is never pressed again")
+        self.assertEqual(len(self.requeues()), 1)
 
     def test_a_dirty_head_is_a_conflict(self):
         self.drop()

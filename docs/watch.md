@@ -99,8 +99,8 @@ verdict on the same head (`python3 ~/.claude/skills/pr-ci/pr_ci.py <n> --repo <o
 was on the queue's rebase and the head is green: it presses Requeue with `pr_ci.py <n> --repo <owner/repo> --requeue`, at most twice
 per head (`QUEUE_REQUEUES`). `PENDING` waits and asks again each fetch. The script is run by the watch's own process (the `athena
 watch` service, on its follow fetch's thread), not by a Claude, so no Claude permission applies to it. Each drop, requeue count and
-head is kept in `run/requeues.json`, written again right after each requeue so a restart never presses twice; a new head starts its
-own count. The watch never pushes, reruns, merges or touches auto-merge.
+head is kept in `run/requeues.json`, every PR's record carried from fetch to fetch and written again right after each requeue, so a
+restart never presses twice; a new head starts its own count, and a record unseen for two weeks is dropped. The watch never pushes, reruns, merges or touches auto-merge.
 
 Lines, `<who>` being the live worker or, with none, `<owner/repo>#<n>`:
 
@@ -113,9 +113,10 @@ Lines, `<who>` being the live worker or, with none, `<owner/repo>#<n>`:
   - `required check failed · still failing`: pr-ci says `FAILING` on the head: a real failure, or a flake to rerun first.
   - `required check failed · dropped again after 2 requeues`: a third drop on the same head.
   - `required check failed · not green after an hour`: the head did not turn `READY` within an hour (`QUEUE_WAIT`), or pr-ci
-    could not be run all that time.
+    could not be run or gave no verdict all that time. Its verdict is read from its `VERDICT <word>` line, never its exit code
+    alone: a crash inside it (GitHub down) exits 1 too, and is asked again next fetch rather than told as a failure.
   - `required check failed · not set to merge`: the PR is not approved with auto-merge on, so it is not the watch's to put back.
-  - `required check failed · pr-ci <VERDICT>`: any other verdict (`NO-CHECKS`, `UNKNOWN-EXTERNAL`, `STALLED`).
+  - `required check failed · pr-ci <VERDICT>`: any other verdict (`NO-CHECKS`, `UNKNOWN-EXTERNAL`).
   - `requeue failed` (`· not blocked`, `· not registered`, `· queue page unreachable`): `--requeue` exited 9 (`REQUEUE-FAILED`)
     or did not finish. The page is VPN-only: unreachable means reconnect Netbird. Its full output is in the suppressed log.
 
