@@ -226,14 +226,46 @@ class Prs(Case):
         other = {**failed, "workflowName": "nightly"}
         self.assertEqual(prs.reduce_checks([other, rerun]), "failure", "a check of another workflow is another check")
 
-    def test_the_merge_queue_status_text_tells_queued_from_dropped(self):
-        def status(description):
-            return {"statusCheckRollup": [{"__typename": "StatusContext", "context": "merge-queue", "state": "PENDING",
-                                           "description": description}]}
-        self.assertTrue(prs._queued(status("Position 19 of 19 in the merge queue")))
-        self.assertFalse(prs._queued(status("Left the merge queue")))
-        self.assertFalse(prs._queued(status("Removed from the merge queue: checks failed")))
-        self.assertTrue(prs._queued(status("")), "no text: pending reads as queued, as before")
+    def test_a_bot_queue_is_queued_only_on_its_position_text_read_from_rest(self):
+        """gh's rollup has no description (live: context, state, startedAt, targetUrl), so a pending `merge-queue` status alone is not
+        queued; the REST combined status's text says, once per head and queue change: "Position n of m in the merge queue" only."""
+        view = {"number": 1, "state": "OPEN", "reviewDecision": "APPROVED", "headRefOid": "c" * 40, "statusCheckRollup": [
+            {"__typename": "StatusContext", "context": "merge-queue", "state": "PENDING", "startedAt": "2026-12-01T09:00:00Z",
+             "targetUrl": "https://queue.example/1"}]}
+        p = prs.reduce(view)
+        self.assertFalse(p["queued"], "the rollup alone never says queued")
+        said = {"text": "Position 19 of 19 in the merge queue"}
+        calls = []
+
+        def gh(*args, **kw):
+            calls.append(args)
+            if said["text"] is None:
+                raise prs.GhError("HTTP 502")
+            return json.dumps({"statuses": [{"context": "ci", "description": "Position 1 of 1 in the merge queue"},
+                                            {"context": "merge-queue", "state": "pending", "description": said["text"]}]})
+        with mock.patch.object(prs, "gh", side_effect=gh):
+            self.assertTrue(prs.with_queue(dict(p), "acme/web")["queued"])
+            self.assertEqual(calls[0], ("api", f"repos/acme/web/commits/{'c' * 40}/status"))
+            self.assertTrue(prs.with_queue(dict(p), "acme/web")["queued"])
+            self.assertEqual(len(calls), 1, "asked once per head and queue status, not on every fetch")
+            for text in ("Not in the merge queue: conflicts with the base branch", "Not in the merge queue: not approved",
+                         "Left the merge queue: required check failed", "", "queued somewhere"):
+                said["text"] = text
+                moved = {**p, "queue": {**p["queue"], "at": f"2026-12-01T10:{len(calls):02d}:00Z"}}
+                self.assertFalse(prs.with_queue(moved, "acme/web")["queued"], text)
+            said["text"] = None  # GitHub down: the last answer for this head stands
+            moved = {**p, "queue": {**p["queue"], "at": "2026-12-01T11:00:00Z"}}
+            self.assertFalse(prs.with_queue(moved, "acme/web")["queued"])
+            self.assertFalse(prs.with_queue({**p, "head": "d" * 40}, "acme/web")["queued"], "a head never asked: not queued")
+        self.assertTrue(prs.with_queue({**p, "queued": True}, "acme/web")["queued"], "GitHub's own queue needs no text")
+
+    def test_not_in_the_merge_queue_is_a_drop_for_queue_drops(self):
+        from athena.caps import follow
+        for text, why in (("Not in the merge queue: conflicts with the base branch", "conflicts with the base branch"),
+                          ("Left the merge queue: required check failed", "required check failed")):
+            m = follow._LEFT.match(text)
+            self.assertTrue(m and m[1].strip() == why, text)
+        self.assertIsNone(follow._LEFT.match("Position 3 of 4 in the merge queue"))
 
     def test_a_pr_in_the_merge_queue_is_never_the_humans_move(self):
         """platform#11224: in the queue, with checks still read as failing, it sat in Needs you as checks failing."""

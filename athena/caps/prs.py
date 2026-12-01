@@ -91,20 +91,53 @@ def reduce_checks(rollup) -> str:
     return "success"
 
 
-_LEFT_QUEUE = re.compile(r"\b(?:left|removed|dropped|dequeued|kicked)\b", re.I)
+_IN_QUEUE = re.compile(r"^\s*Position \d+ of \d+ in the merge queue", re.I)
+QUEUE_TEXT_AGE = 7 * 86400
 
 
 def _queued(data) -> bool:
-    """In a merge queue: GitHub's own (`isInMergeQueue`), or a bot queue's pending `merge-queue` check whose text does not say it left
-    ("Position 19 of 19 in the merge queue" is queued; "Left the merge queue" stays pending on the head, and is not)."""
-    if data.get("isInMergeQueue"):
-        return True
-    for check in latest_runs(data.get("statusCheckRollup")):
-        if not _QUEUE_CHECK.match(check.get("name") or check.get("context") or "") or _state(check) not in _WAITING:
-            continue
-        if not _LEFT_QUEUE.search(str(check.get("description") or check.get("title") or "")):
-            return True
-    return False
+    """In GitHub's own merge queue (`isInMergeQueue`). A bot queue's pending `merge-queue` status is not enough: it stays pending after a
+    drop ("Left the merge queue", "Not in the merge queue: <why>"), and gh's rollup leaves its text out. with_queue reads that text."""
+    return bool(data.get("isInMergeQueue"))
+
+
+def _queue_text_file():
+    return store.path("run", "queue-text.json")
+
+
+def queue_text(slug, head, at) -> tuple:
+    """(the bot queue's `merge-queue` status text for this head, whether it is known) from the REST combined status, asked once per head
+    and status time (`at`) and kept in run/queue-text.json; GitHub not answering keeps the last text for this head."""
+    known = store.read_dict(_queue_text_file())
+    key = f"{slug}@{head}".lower()
+    last = known.get(key) if isinstance(known.get(key), dict) else None
+    if last is not None and last.get("at") == at:
+        return str(last.get("text") or ""), True
+    try:
+        found = json.loads(gh("api", f"repos/{slug}/commits/{head}/status") or "null")
+    except (GhError, ValueError):
+        return (str(last.get("text") or ""), True) if last is not None else ("", False)
+    text = ""
+    for status in (found or {}).get("statuses") or [] if isinstance(found, dict) else []:
+        if _QUEUE_CHECK.match(str(status.get("context") or "")):
+            text = str(status.get("description") or "")
+            break
+    now = time.time()
+    keep = {k: v for k, v in known.items() if isinstance(v, dict) and now - float(v.get("ts") or 0) < QUEUE_TEXT_AGE}
+    keep[key] = {"at": at, "text": text, "ts": now}
+    store.write_json(_queue_text_file(), keep)
+    return text, True
+
+
+def with_queue(p: dict, slug) -> dict:
+    """p, queued when a bot merge queue holds it: its `merge-queue` status is pending and its text says "Position n of m in the merge
+    queue". Run where the PR is fetched, never on a render; anything else (left, not in the queue, unknown) is not queued."""
+    check = p.get("queue") if isinstance(p.get("queue"), dict) else None
+    if p.get("queued") or not check or check.get("state") not in _WAITING or not slug or not p.get("head"):
+        return p
+    text, _ = queue_text(slug, p["head"], str(check.get("at") or ""))
+    p["queued"] = bool(_IN_QUEUE.match(text))
+    return p
 
 
 def _queue_check(data):
@@ -156,7 +189,7 @@ def summary(repo, branch):
         if not slug:
             return None
         found = json.loads(gh("pr", "view", branch, "--repo", slug, "--json", FIELDS) or "null")
-        return {**reduce(found), "slug": slug} if found else None
+        return with_queue({**reduce(found), "slug": slug}, slug) if found else None
     except GhError as exc:
         global last_error
         if "no pull requests found" not in str(exc).lower():

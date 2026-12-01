@@ -559,7 +559,7 @@ class WhoseMove(Case):
     def test_a_merge_queue_is_read_from_the_check_and_isInMergeQueue(self):
         from athena.caps import prs
         data = {"state": "OPEN", "reviewDecision": "APPROVED", "statusCheckRollup": [{"name": "merge-queue", "status": "QUEUED"}]}
-        self.assertTrue(prs.reduce(data)["queued"])
+        self.assertFalse(prs.reduce(data)["queued"], "a bot queue's status is queued only by its text (prs.with_queue)")
         self.assertTrue(prs.reduce({"isInMergeQueue": True})["queued"])
         self.assertEqual(prs.move({**self.base, "review": "APPROVED", "queued": True}, False, False)["what"], "approved · in merge queue")
 
