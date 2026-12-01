@@ -11,8 +11,13 @@ A ticket is a Linear id such as PLT-1234. It comes from, in order of trust:
   has shown its team prefix (PLT): so "UTF-8" or a branch named fix-2 is never a ticket.
 A worker with none of these (athena's own, such as athena-tickets) has no ticket.
 
-Each ticket sits in one stage of the board, left to right (STAGES): Filed, In progress, In review, Approved / queued, Merged; and
-answers (Reply, Discuss) for one row of the main screen, its target: its newest open item, else its PR's row, else its worker's."""
+Each ticket sits in one stage of the board, left to right (STAGES): Filed, In progress, In review, Stuck, In merge queue, Merged;
+and answers (Reply, Discuss) for one row of the main screen, its target: its newest open item, else its last PR's row, else its
+worker's. A ticket is placed by its last PR (the most recently opened one not closed unmerged), never by the best of several. In
+merge queue holds only a PR the queue's own status says it holds right now (prs.with_queue): approved or auto-merge on is not enough,
+and such a PR is In review, its card saying whose move it is. One the queue dropped, for any reason, is back In review until it is
+really queued again, a fix pushed to a new head included, its card saying why. A stuck one that was never queued (checks failing,
+conflicts, not approved with no reviewer) is in Stuck and says why, never looking queued or quiet."""
 import re
 from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Set
@@ -27,9 +32,8 @@ _LINEAR = re.compile(r"https://linear\.app/([A-Za-z0-9_-]+)/issue/([A-Za-z]{2,6}
 _ROW_TICKET = re.compile(r"^[a-z]{2,6}-[1-9][0-9]{0,6}$")
 
 # The board's columns, left to right: (key, heading).
-STAGES = (("filed", "Filed"), ("progress", "In progress"), ("review", "In review"), ("approved", "Approved / queued"),
+STAGES = (("filed", "Filed"), ("progress", "In progress"), ("review", "In review"), ("stuck", "Stuck"), ("queued", "In merge queue"),
           ("merged", "Merged"))
-_ORDER = {k: i for i, (k, _) in enumerate(STAGES)}
 
 
 def norm(prefix: str, number: str) -> str:
@@ -112,16 +116,26 @@ class TicketPR:
     split: List[Part] = field(default_factory=list)
     branch: str = ""
     approved: bool = False  # GitHub's review decision, or its move, says approved
-    auto_merge: bool = False
-    queued: bool = False  # in the merge queue
+    auto_merge: bool = False  # GitHub's autoMergeRequest is set
+    queued: bool = False  # in the merge queue, by the queue's own status (prs.with_queue)
+    stuck: str = ""  # why an open PR is stuck: checks failing, conflicts, dropped from the queue, not approved, no reviewer
+    dropped: bool = False  # the merge queue dropped it (prs.with_queue): back in review until it is queued again
+    created: float = 0.0  # when it was opened: a ticket is placed by its last PR
+    number: int = 0
 
     def stage(self) -> str:
         """An open or draft PR's stage on the board; empty for one merged, closed or unknown."""
         if self.state == "draft":
             return "progress"
-        if self.state == "open":
-            return "approved" if self.approved or self.auto_merge or self.queued else "review"
-        return ""
+        if self.state != "open":
+            return ""
+        if self.queued:
+            return "queued"
+        if self.dropped:
+            return "review"  # kicked out of the queue, for whatever reason: in review until fixed and queued again
+        if self.stuck:
+            return "stuck"
+        return "review"  # approved, auto-merge on or not: in review until the queue really holds it
 
 
 @dataclass
@@ -311,8 +325,9 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
             tp = TicketPR(key=k, url=p.url, text=k.split("/", 1)[-1], title=_strip_lead(p.title), state=_pr_state(p), checks=p.checks,
                           review={"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested"}.get(p.review, ""),
                           waits_on=waits.get(k, ""), branch=p.branch, label=labels.get(k, p.move.label if p.move else ""),
-                          approved=p.review == "APPROVED" or (p.move is not None and p.move.kind in ("approved", "queued")),
-                          auto_merge=p.auto_merge, queued=p.queued)
+                          approved=approved(p), auto_merge=p.auto_merge, queued=p.queued, stuck=stuck_why(p),
+                          dropped=p.dropped and not p.queued and p.state == "OPEN",  # 'dropped' only on an open PR's line
+                          created=p.created, number=p.number)
             if tp.state == "open":
                 tp.split = status_split(p, k, v.posted)
                 tk.active = True
@@ -335,8 +350,8 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
         tk.title = tk.title or tk.id
         tk.stage = stage(tk)
         tk.target = target(tk, asks)
-        if tk.stage == "approved" and tk.state == "in review":
-            tk.state = _approved_word(tk)
+        if tk.state in ("in review", "in review, held back") and tk.stage in _WORDS:
+            tk.state = _WORDS[tk.stage](tk)
     idx.shown = sorted((tk for tk in idx.tickets.values() if tk.active or now - tk.when < DONE_WINDOW),
                        key=lambda tk: (not tk.active, -tk.when, tk.id))
     for tk in idx.shown:
@@ -347,38 +362,86 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
     return idx
 
 
+def approved(p: PR) -> bool:
+    """GitHub's review decision says approved, or the PR's move does (approved · in merge queue, approved · auto-merge on)."""
+    return p.review == "APPROVED" or (p.move is not None and (p.move.kind == "approved" or p.move.label.startswith("approved")))
+
+
+WORKER_HOLDS = ("working", "reviewing", "changes", "draft")  # a live worker or athena's review still has it: failing checks are theirs
+
+
+def stuck_why(p: PR) -> str:
+    """Why an open PR outside the merge queue is stuck, or empty: its checks fail, it conflicts with its base, the bot merge queue
+    dropped it, or nobody approved it and no reviewer is asked. A PR a live worker still has (WORKER_HOLDS) is stuck only on a
+    conflict or a drop: failing checks and no reviewer are its worker's next step."""
+    if p.state != "OPEN" or p.draft or p.queued:
+        return ""
+    held = p.move is not None and p.move.kind in WORKER_HOLDS
+    if p.checks == "failure" and not held:
+        return "checks failing"
+    if p.mergeable == "CONFLICTING":
+        return "conflicts"
+    if p.dropped:
+        return "dropped from the queue"
+    if held or approved(p) or p.requested:
+        return ""
+    if p.move is not None:
+        return "not approved, no reviewer" if p.move.kind == "unrequested" else ""
+    return "not approved, no reviewer" if p.review == "REVIEW_REQUIRED" else ""
+
+
+def last_pr(tk: Ticket) -> Optional[TicketPR]:
+    """The ticket's last PR: the most recently opened one (by GitHub's createdAt, then number), never one closed unmerged, which
+    was given up or replaced. A card is a ticket, so its column is this PR's, not the best or the least of several."""
+    live = [p for p in tk.prs if p.state != "closed"]
+    return max(live, key=lambda p: (p.created, p.number)) if live else None
+
+
 def stage(tk: Ticket) -> str:
-    """Its board column, from what athena records: its open PRs, the least far along first (a merged one beside them is
-    behind it); else Merged once one merged; else In progress while it has a live worker, a branch or a PR GitHub has
-    not described; else Filed (named, nobody on it, or its PRs closed unmerged)."""
-    open_ = [p.stage() for p in tk.prs if p.stage()]
-    if open_:
-        return min(open_, key=_ORDER.get)
-    if any(p.state == "merged" for p in tk.prs):
+    """Its board column, from what athena records: its last PR's (last_pr): its own stage while open or draft, Merged once merged;
+    else In progress while it has a live worker, a branch or a PR GitHub has not described; else Filed (named, nobody on it, or
+    its PRs closed unmerged)."""
+    last = last_pr(tk)
+    if last is not None and last.stage():
+        return last.stage()
+    if last is not None and last.state == "merged":
         return "merged"
     if tk.worker or tk.branches or any(p.state == "unknown" for p in tk.prs):
         return "progress"
     return "filed"
 
 
-def _approved_word(tk: Ticket) -> str:
-    """Why an Approved / queued ticket is there, by its open PRs: in the merge queue, approved, or auto-merge on."""
-    prs = [p for p in tk.prs if p.state == "open"]
-    if all(p.queued for p in prs):
-        return "in merge queue"
-    if all(p.approved for p in prs):
-        return "approved"
-    return "auto-merge on"
+def _open(tk: Ticket) -> List[TicketPR]:
+    return [p for p in tk.prs if p.state == "open"]
+
+
+def _stuck_word(tk: Ticket) -> str:
+    last = last_pr(tk)
+    return "stuck: " + (last.stuck if last is not None and last.stuck else "; ".join(dict.fromkeys(p.stuck for p in _open(tk) if p.stuck)))
+
+
+def _review_word(tk: Ticket) -> str:
+    """In review, and whose move it is: back in it once its last PR left the merge queue, and why; approved and not queued, as its
+    PR's row says it (approved · your go to merge, approved · auto-merge on)."""
+    last = last_pr(tk)
+    if last is not None and last.dropped:
+        why = last.stuck if last.stuck and last.stuck != "dropped from the queue" else ""
+        return "back in review: dropped from the merge queue" + (f" · {why}" if why else "")
+    if last is not None and last.approved:
+        return "in review · " + (last.label if last.label.startswith("approved") else "approved, not in the merge queue")
+    return tk.state
+
+
+_WORDS = {"review": _review_word, "stuck": _stuck_word, "queued": lambda tk: "in merge queue"}
 
 
 def target(tk: Ticket, asks) -> str:
     """The row a ticket's Reply and Discuss answer, as `athena ask queue` names it: its newest open item, else the PR its
-    stage comes from (or its newest PR), else its live worker's row; else none, and its card offers no answer."""
+    stage comes from (its last PR, else its newest), else its live worker's row; else none, and its card offers no answer."""
     if tk.items:
         return max(tk.items, key=lambda i: (asks[i].created if i in asks else 0, i))
     if tk.prs:
-        open_ = sorted((p for p in tk.prs if p.stage()), key=lambda p: _ORDER[p.stage()])
-        p = open_[0] if open_ else max(tk.prs, key=lambda p: pr_number_of(p.key))
+        p = last_pr(tk) or max(tk.prs, key=lambda p: (p.created, pr_number_of(p.key)))
         return PILL_ITEM + p.key
     return "w-" + tk.worker if tk.worker else ""  # a live one's: a retired worker has no row to answer, as on the main screen
 

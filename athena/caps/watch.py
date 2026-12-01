@@ -489,6 +489,7 @@ _SLACK = r"slack-new ([A-Z][A-Z0-9]{5,20}) (\d{1,6})( dm)?( thread \d{1,12}(?:\.
 _QUEUE_WHY = (r"(?:conflict|another reason|requeued \d of \d|requeue failed(?: · (?:not blocked|not registered|queue page unreachable))?"
               r"|required check failed · (?:still failing|not set to merge|waiting for green|not green after an hour"
               r"|dropped again after \d requeues|pr-ci [A-Z-]{2,20}))")  # follow.queue_drops's own words, never the queue's
+_STUCK_WHY = r"(?:checks failing|conflicts|dropped from the queue|not approved, no reviewer)"  # follow.stuck_reason's words
 _EXACT = [re.compile(f"^{r}$") for r in (
     f"{_NAME} report {_REPORT}", rf"{_NAME} state {_STATE}->{_STATE}(?: \(startup prompt\))?", f"{_NAME} pr (?:merged|closed|open)",
     rf"{_NAME} pr conflicts #\d{{1,7}}", f"{_NAME} checks {_CHECK}->{_CHECK}", f"{_NAME} review (?:CHANGES_REQUESTED|APPROVED|REVIEW_REQUIRED)",
@@ -497,7 +498,8 @@ rf"{_NAME} new worker \({_STATE}(?:, startup prompt)?\)", f"{_NAME} goal sent",
     rf"{_NAME} post for review (?:#\d{{1,7}}|failed)", r"[A-Za-z0-9._-]{1,64} main ci recovered [A-Za-z0-9._-]{1,32}", r"dash-queue \d{1,9}", _SLACK,
     rf"{_NAME} bot threads \+\d{{1,4}} #\d{{1,7}}", r"[\w.-]{1,100}/[\w.-]{1,100}#\d{1,7} bot threads \+\d{1,4}",
     f"{_NAME} goal unconfirmed", rf"{_NAME} closed in Rex · (?:retired|unsaved work kept|retire failed)",
-    rf"(?:{_NAME}|[\w.-]{{1,100}}/[\w.-]{{1,100}}#\d{{1,7}}) left queue #\d{{1,7}}: {_QUEUE_WHY}")]  # athena's lines only: the new ones (stuck, timebox, limits, defaults armed) are gone
+    rf"(?:{_NAME}|[\w.-]{{1,100}}/[\w.-]{{1,100}}#\d{{1,7}}) left queue #\d{{1,7}}: {_QUEUE_WHY}",
+    rf"(?:{_NAME}|[\w.-]{{1,100}}/[\w.-]{{1,100}}#\d{{1,7}}) stuck #\d{{1,7}}: {_STUCK_WHY}")]  # athena's lines only: the old worker ones (stuck, timebox, limits, defaults armed) are gone; `stuck #<n>` is a PR's
 _REDUCED = [
     (re.compile(rf"^({_NAME}) pr opened https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{{1,7}})$"), lambda m: f"{m[1]} pr opened #{m[2]}"),
     (re.compile(rf"^({_NAME}) pr opened #(\d{{1,7}})$"), lambda m: f"{m[1]} pr opened #{m[2]}"),

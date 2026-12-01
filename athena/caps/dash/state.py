@@ -164,6 +164,8 @@ class PR:
     reviews: Dict[str, str] = field(default_factory=dict)  # each reviewer's latest review state: APPROVED, CHANGES_REQUESTED, ...
     auto_merge: bool = False
     queued: bool = False  # in a merge queue
+    dropped: bool = False  # the bot merge queue says it left, or is not in, the queue (prs.with_queue)
+    mergeable: str = ""  # GitHub's MERGEABLE, CONFLICTING or UNKNOWN
     created: float = 0.0  # when the PR was opened
 
 
@@ -434,7 +436,8 @@ def parse_pr(m) -> Optional[PR]:
            draft=truthy(m.get("draft")), review=s_(m, "review").upper(), checks=s_(m, "checks"), comments=int(n_(m, "comments")),
            owner=s_(m, "owner"), head=s_(m, "head"), branch=s_(m, "branch"), base=s_(m, "base"),
            reviewed_at=_rfc3339(s_(m, "teammate_reviewed_at")), fetched=n_(m, "fetched"), auto_merge=m.get("auto_merge") is True,
-           queued=truthy(m.get("queued")), created=_rfc3339(s_(m, "created")))
+           queued=truthy(m.get("queued")), dropped=truthy(m.get("dropped")), mergeable=s_(m, "mergeable").upper(),
+           created=_rfc3339(s_(m, "created")))
     if isinstance(m.get("requested"), list):
         p.requested = [r.strip() for r in m["requested"] if isinstance(r, str) and r.strip()]
     if isinstance(m.get("reviews"), dict):
