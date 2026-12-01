@@ -606,6 +606,20 @@ class DashItems(DashCase):
         for fn in ("function short(", "function dueText("):
             self.assertIn(fn, js, "app.js lacks it: the page's own timer keeps these fresh")
 
+    def test_snooze_choices_are_ones_app_js_reads(self):
+        """Each of Snooze's choices is a time app.js's snoozeUntil reads: seconds from now, or 09:00 tomorrow or next Monday."""
+        js = (STATIC / "app.js").read_text()
+        fn = js[js.index("function snoozeUntil(what) {"):]
+        fn = fn[:fn.index("\n}\n")]
+        self.assertEqual([at for at, _ in page.SNOOZE_CHOICES], ["3600", "10800", "tomorrow", "monday"])
+        self.assertIn(r"if (/^\d+$/.test(what", fn, "1 hour and 3 hours are seconds from now")
+        self.assertIn("t.setHours(9, 0, 0, 0);", fn, "the days' choices are at 09:00")
+        self.assertIn('if (what === "monday") t.setDate(t.getDate() + (((8 - t.getDay()) % 7) || 7));', fn,
+                      "next Monday: a week on when today is Monday")
+        self.assertIn("else t.setDate(t.getDate() + 1); // tomorrow", fn)
+        for handler in ("function openSnooze(", "function closeSnooze(", 'getElementById("snooze-menu")', 'hasAttribute("data-menu")'):
+            self.assertIn(handler, js, "a row's Snooze opens its choices in place")
+
     def _add_items(self, d, items):
         path = d / "needs-you.json"
         f = json.loads(path.read_bytes())

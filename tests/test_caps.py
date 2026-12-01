@@ -1149,6 +1149,29 @@ class Dash(Case):
         self.assertEqual(self._post("/api/item", {"item": "a1", "do": "done"}, token=self._token()), 200)
         self.assertTrue(items.load()["items"][0]["resolved"])
 
+    def test_snooze_is_a_menu_whose_times_are_kept_as_the_command_keeps_them(self):
+        import re
+        token = self._token()
+        page = self._get("/")[1]
+        self.assertIn('data-do="snooze" data-menu', page, "the row's Snooze opens its choices")
+        menu = page.split('<template id="snooze-menu">', 1)[1].split("</template>", 1)[0]
+        want = [("3600", "1 hour"), ("10800", "3 hours"), ("tomorrow", "Tomorrow 09:00"), ("monday", "Next Monday 09:00")]
+        self.assertEqual(re.findall(r'data-do="snooze" data-for="([^"]+)">([^<]+)<', menu), want)
+        self.assertIn("data-close", menu, "× puts the row's pills back")
+        item_id = items.load()["items"][0]["id"]
+        full = self._get(f"/item/{item_id}")[1].split('<div class="item-acts"', 1)[1].split("</div>", 1)[0]
+        self.assertEqual(re.findall(r'data-do="snooze" data-for="([^"]+)">([^<]+)<', full), want, "its full view offers the same")
+        for hours in (1, 3):
+            until = time.time() + hours * 3600
+            self.assertEqual(self._post("/api/item", {"item": item_id, "do": "snooze", "until": until}, token=token), 200)
+            page_kept = items.load()["items"][0]["snooze"]
+            self.assertEqual(self._post("/api/item", {"item": item_id, "do": "wake"}, token=token), 200)
+            items.snooze(item_id, f"{hours}h")
+            cli_kept = items.load()["items"][0]["snooze"]
+            self.assertEqual(set(page_kept), set(cli_kept), "the same record")
+            self.assertLessEqual(abs(page_kept["until"] - cli_kept["until"]), 2, f"{hours}h: {page_kept} vs {cli_kept}")
+            self.assertEqual(self._post("/api/item", {"item": item_id, "do": "wake"}, token=token), 200)
+
     def test_a_broken_state_file_never_takes_the_page_down(self):
         store.path("watch.json").write_text("{ broken")
         store.path("ledger.jsonl").write_text('{"event":"update","name":"ghost"}\n')

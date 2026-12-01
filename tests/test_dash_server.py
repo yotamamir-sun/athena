@@ -744,7 +744,7 @@ class FullView(DashCase):
             "Discuss in Athena</button>", "Reply…</button>", '<label class="rule"><input type="checkbox" name="rule"> Don\'t ask me this again</label>',
             '<iframe src="/preview/a1/export-screen.html" sandbox="allow-scripts" loading="lazy" title="export-screen.html"></iframe>',
             '<ol class="timeline"><li><time data-ts=', "filed</li>",
-            '<div class="item-acts" data-item="a1"><button type="button" class="pill" data-do="done">', 'data-do="snooze" data-for="7200"',
+            '<div class="item-acts" data-item="a1"><button type="button" class="pill" data-do="done">', 'data-do="snooze" data-for="3600"',
         ]:
             self.assertIn(want, body, f"a1's full view lacks {want}")
         self.assertNotIn('data-do="reopen"', body, "an open item does not reopen")
