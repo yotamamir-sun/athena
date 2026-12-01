@@ -91,6 +91,81 @@ class Items(Case):
         self.assertEqual(out.returncode, 2)
 
 
+class Needs(Case):
+    """An item whose next move is the human's says what it needs from them: --need, or, for a decision, its options."""
+
+    def test_add_refuses_a_next_you_item_with_no_need(self):
+        for kind in ("request", "result", "promise", "incident"):
+            with self.assertRaises(UserError) as caught:
+                items.add("Itay: rule name on session", kind=kind, next_="you")
+            self.assertIn("--need", str(caught.exception), kind)
+        with self.assertRaises(UserError):
+            items.add("Which cloud?", kind="decision", next_="you")
+        self.assertEqual(items.load()["items"], [], "nothing filed")
+
+    def test_add_takes_one_with_a_need_or_a_decision_with_options(self):
+        item = items.add("Itay: rule name on session", kind="request", next_="you", need="Turn on Auto-merge for PLT-7863 #11978")
+        self.assertEqual(item["need"], "Turn on Auto-merge for PLT-7863 #11978")
+        self.assertEqual(items.add("Which cloud?", options=["AWS", "GCP"])["kind"], "decision")
+        self.assertEqual(items.add("Which cloud, really?", kind="decision", need="Pick one in Discuss")["next"], "you")
+        self.assertNotIn("need", items.add("Worker runs it", kind="request"))
+        self.assertTrue(items.add("Long done", kind="result", fyi=True)["resolved"], "an fyi is resolved: nothing needed")
+
+    def test_edit_holds_the_same_rule(self):
+        item = items.add("Worker runs it", kind="request")
+        with self.assertRaises(UserError):
+            items.edit(item["id"], next="you")
+        self.assertEqual(items.load()["items"][0]["next"], "athena", "nothing changed")
+        self.assertEqual(items.edit(item["id"], next="you", need="Say which repo")["need"], "Say which repo")
+        with self.assertRaises(UserError):
+            items.edit(item["id"], need="")
+        self.assertEqual(items.edit(item["id"], next="athena", need="")["next"], "athena")
+        self.assertNotIn("need", items.load()["items"][0], "an empty --need clears it")
+
+    def test_an_item_filed_before_the_rule_still_takes_a_body_or_why(self):
+        store.write_json(store.path("needs-you.json"), {"next": 2, "items": [
+            {"id": "a1", "kind": "request", "text": "Old", "name": "Old", "next": "you", "log": []}]})
+        self.assertEqual(items.edit("a1", body="more", why="because")["body"], "more")
+        self.assertEqual([i["id"] for i in items.missing_needs()], ["a1"], "still listed until it says what it needs")
+        with self.assertRaises(UserError):
+            items.edit("a1", kind="incident")
+
+    def test_the_cli_takes_need(self):
+        out = self.cli("item", "add", "Itay: rule name on session", "--kind", "request", "--next", "you")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("--need", out.stderr)
+        out = self.cli("item", "add", "Itay: rule name on session", "--kind", "request", "--next", "you", "--need", "Click Auto-merge")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        out = self.cli("item", "edit", "a1", "--need", "Click Merge")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(items.load()["items"][0]["need"], "Click Merge")
+
+    def test_check_needs_lists_open_next_you_items_missing_one(self):
+        store.write_json(store.path("needs-you.json"), {"next": 6, "items": [
+            {"id": "a1", "kind": "request", "text": "Itay: rule name on session", "name": "Itay", "next": "you", "log": []},
+            {"id": "a2", "kind": "request", "text": "Has one", "name": "Has", "next": "you", "need": "Merge it", "log": []},
+            {"id": "a3", "kind": "request", "text": "Athena's", "name": "Mine", "next": "athena", "log": []},
+            {"id": "a4", "kind": "decision", "text": "Pick?", "name": "Pick", "next": "you", "options": [{"id": "a", "label": "A"}], "log": []},
+            {"id": "a5", "kind": "result", "text": "Old", "name": "Old", "next": "you", "resolved": 1, "log": []}]})
+        self.assertEqual([i["id"] for i in items.missing_needs()], ["a1"])
+        out = self.cli("item", "check-needs")
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertIn("a1", out.stdout)
+        self.assertNotIn("a2", out.stdout)
+        items.edit("a1", need="Click Auto-merge")
+        out = self.cli("item", "check-needs")
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, ""), out.stderr)
+
+    def test_athenas_own_next_you_items_say_what_they_need(self):
+        from athena.caps import limits
+        with mock.patch.object(caps, "get", return_value=items):
+            limits._sign_in_item()
+        store.write_json(store.path("needs-you.json"), {**items.load(), "items": items.load()["items"] + [
+            {"id": "a9", "kind": "request", "text": "w's job", "name": "Job", "next": "worker", "workers": ["w"], "log": []}]})
+        self.assertEqual(items.window_closed("w"), ["a9"])
+        self.assertEqual(items.missing_needs(), [])
+
+
 class Brief(Case):
     def test_rules(self):
         good = "GOAL: Build the thing.\nSCOPE: x\nACCEPTANCE:\n- The page returns 200 on /\nVERIFY: make check\nFORBIDDEN: y\n"
@@ -135,6 +210,69 @@ class Prs(Case):
         self.assertEqual(prs.reduce_checks([{"conclusion": "SUCCESS", "status": "COMPLETED"}]), "success")
         self.assertEqual(prs.reduce_checks([{"status": "IN_PROGRESS"}, {"conclusion": "SUCCESS", "status": "COMPLETED"}]), "pending")
         self.assertEqual(prs.reduce_checks([{"conclusion": "FAILURE", "status": "COMPLETED"}]), "failure")
+
+    def test_a_rerun_replaces_the_failure_it_reran(self):
+        """The rollup can hold a check's failed run beside its rerun: only the latest run of each check counts."""
+        failed = {"__typename": "CheckRun", "name": "e2e", "workflowName": "ci", "status": "COMPLETED", "conclusion": "FAILURE",
+                  "startedAt": "2026-12-01T08:00:00Z", "completedAt": "2026-12-01T08:10:00Z"}
+        rerun = {**failed, "conclusion": "SUCCESS", "startedAt": "2026-12-01T09:00:00Z", "completedAt": "2026-12-01T09:10:00Z"}
+        running = {**failed, "status": "IN_PROGRESS", "conclusion": "", "startedAt": "2026-12-01T09:00:00Z", "completedAt": None}
+        lint = {"__typename": "CheckRun", "name": "lint", "workflowName": "ci", "status": "COMPLETED", "conclusion": "SUCCESS",
+                "startedAt": "2026-12-01T08:00:00Z"}
+        self.assertEqual(prs.reduce_checks([failed, rerun, lint]), "success")
+        self.assertEqual(prs.reduce_checks([rerun, failed, lint]), "success", "whatever the order")
+        self.assertEqual(prs.reduce_checks([failed, running, lint]), "pending", "a rerun in flight is pending, never failing")
+        self.assertEqual(prs.reduce_checks([failed, lint]), "failure")
+        other = {**failed, "workflowName": "nightly"}
+        self.assertEqual(prs.reduce_checks([other, rerun]), "failure", "a check of another workflow is another check")
+
+    def test_a_bot_queue_is_queued_only_on_its_position_text_read_from_rest(self):
+        """gh's rollup has no description (live: context, state, startedAt, targetUrl), so a pending `merge-queue` status alone is not
+        queued; the REST combined status's text says, once per head and queue change: "Position n of m in the merge queue" only."""
+        view = {"number": 1, "state": "OPEN", "reviewDecision": "APPROVED", "headRefOid": "c" * 40, "statusCheckRollup": [
+            {"__typename": "StatusContext", "context": "merge-queue", "state": "PENDING", "startedAt": "2026-12-01T09:00:00Z",
+             "targetUrl": "https://queue.example/1"}]}
+        p = prs.reduce(view)
+        self.assertFalse(p["queued"], "the rollup alone never says queued")
+        said = {"text": "Position 19 of 19 in the merge queue"}
+        calls = []
+
+        def gh(*args, **kw):
+            calls.append(args)
+            if said["text"] is None:
+                raise prs.GhError("HTTP 502")
+            return json.dumps({"statuses": [{"context": "ci", "description": "Position 1 of 1 in the merge queue"},
+                                            {"context": "merge-queue", "state": "pending", "description": said["text"]}]})
+        with mock.patch.object(prs, "gh", side_effect=gh):
+            self.assertTrue(prs.with_queue(dict(p), "acme/web")["queued"])
+            self.assertEqual(calls[0], ("api", f"repos/acme/web/commits/{'c' * 40}/status"))
+            self.assertTrue(prs.with_queue(dict(p), "acme/web")["queued"])
+            self.assertEqual(len(calls), 1, "asked once per head and queue status, not on every fetch")
+            for text in ("Not in the merge queue: conflicts with the base branch", "Not in the merge queue: not approved",
+                         "Left the merge queue: required check failed", "", "queued somewhere"):
+                said["text"] = text
+                moved = {**p, "queue": {**p["queue"], "at": f"2026-12-01T10:{len(calls):02d}:00Z"}}
+                self.assertFalse(prs.with_queue(moved, "acme/web")["queued"], text)
+            said["text"] = None  # GitHub down: the last answer for this head stands
+            moved = {**p, "queue": {**p["queue"], "at": "2026-12-01T11:00:00Z"}}
+            self.assertFalse(prs.with_queue(moved, "acme/web")["queued"])
+            self.assertFalse(prs.with_queue({**p, "head": "d" * 40}, "acme/web")["queued"], "a head never asked: not queued")
+        self.assertTrue(prs.with_queue({**p, "queued": True}, "acme/web")["queued"], "GitHub's own queue needs no text")
+
+    def test_not_in_the_merge_queue_is_a_drop_for_queue_drops(self):
+        from athena.caps import follow
+        for text, why in (("Not in the merge queue: conflicts with the base branch", "conflicts with the base branch"),
+                          ("Left the merge queue: required check failed", "required check failed")):
+            m = follow._LEFT.match(text)
+            self.assertTrue(m and m[1].strip() == why, text)
+        self.assertIsNone(follow._LEFT.match("Position 3 of 4 in the merge queue"))
+
+    def test_a_pr_in_the_merge_queue_is_never_the_humans_move(self):
+        """platform#11224: in the queue, with checks still read as failing, it sat in Needs you as checks failing."""
+        for review in ("APPROVED", "", "REVIEW_REQUIRED"):
+            m = prs.move({"state": "OPEN", "checks": "failure", "review": review, "queued": True, "head": "a" * 40}, False, False)
+            self.assertEqual((m["kind"], m["needs"], m["section"]), ("queued", False, "flight"), review)
+            self.assertIn("in merge queue", m["what"], review)
 
     def test_whose_move(self):
         base = {"state": "OPEN", "checks": "success", "review": "APPROVED", "head": "a" * 40}

@@ -74,7 +74,7 @@ def _gh_json(prs, *args):
 
 def fetch_pr(prs, slug, number):
     found = _gh_json(prs, "pr", "view", str(number), "--repo", slug, "--json", prs.FIELDS)
-    return {**prs.reduce(found), "slug": slug} if isinstance(found, dict) else None
+    return prs.with_queue({**prs.reduce(found), "slug": slug}, slug) if isinstance(found, dict) else None
 
 
 def stack_state(data) -> str:
@@ -541,7 +541,7 @@ PR_CI_TIMEOUT = 180
 REQUEUE_TIMEOUT = 300  # the script tries the VPN-only queue page three times, with pauses
 _VERDICT = re.compile(r"^VERDICT ([A-Z][A-Z-]{1,19})\b", re.M)  # pr-ci's verdict, read from what it says and not its exit code:
 # a crash inside it (gh down, a traceback) exits 1 too, and is no FAILING
-_LEFT = re.compile(r"^\s*left the merge queue\b\s*:?\s*(.*)$", re.I | re.S)
+_LEFT = re.compile(r"^\s*(?:left|not in) the merge queue\b\s*:?\s*(.*)$", re.I | re.S)  # "Not in the merge queue: <why>" too
 
 
 def _queue_file():

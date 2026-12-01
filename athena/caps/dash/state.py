@@ -40,6 +40,7 @@ PREVIEWS_MAX = 4
 TEXT_MAX = 600
 NAME_MAX = 32
 WORDS_MAX = 2000
+NEED_MAX = 200
 LOG_MAX = 50
 LINKS_MAX = 10
 WORKERS_MAX = 6
@@ -286,6 +287,7 @@ class Ask:
     kind: str = ""
     text: str = ""
     why: str = ""
+    need: str = ""  # what the human must do (`athena item add --need`), when their move
     pr: str = ""
     body: str = ""
     previews: List[str] = field(default_factory=list)
@@ -521,6 +523,7 @@ def parse_item_fields(a: Ask, im: dict):
         a.next = NEXT_BY_KIND.get(a.kind, "")
     a.due = n_(im, "due")
     a.words = clip(s_(im, "words"), WORDS_MAX)
+    a.need = clip(" ".join(s_(im, "need").split()), NEED_MAX)
     for w in im.get("workers") if isinstance(im.get("workers"), list) else []:
         if isinstance(w, str) and ASK_ID.match(w) and len(a.workers) < WORKERS_MAX:
             a.workers.append(w)

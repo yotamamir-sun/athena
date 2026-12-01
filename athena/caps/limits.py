@@ -165,7 +165,8 @@ def _sign_in_item():
     items = caps.get("items")
     if not items or any(i.get("name") == "claude-sign-in" for i in items.open_items()):
         return False
-    items.add("Sign in to Claude: a session says its login has expired", name="claude-sign-in", kind="incident", next_="you")
+    items.add("Sign in to Claude: a session says its login has expired", name="claude-sign-in", kind="incident", next_="you",
+              need="Run /login in the Claude session that asks, sign in again, then mark this Done")
     return True
 
 

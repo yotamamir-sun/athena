@@ -127,6 +127,12 @@ a.ticket:hover { text-decoration: underline 1px currentColor; }
 .meta { margin-top: 3px !important; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; color: var(--muted); }
 .act .label { color: var(--ink); font-weight: 600; }
 .checks.failure { color: var(--ink); font-weight: 600; }
+/* An item's "Needed from you" line, under its title, and its PR's buttons under that, always shown: the row says what to do. */
+.need { margin-top: 3px !important; font-size: 13.5px; color: var(--ink); }
+.need-label { color: var(--thread); font-weight: 600; }
+.acts.carried { clip-path: none; margin-top: 6px; }
+section.need { margin-bottom: 4px; }
+section.need .acts.carried { margin-top: 10px; }
 .detail { margin-top: 5px !important; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* An item is athena speaking: a decision's mark is the thread. */

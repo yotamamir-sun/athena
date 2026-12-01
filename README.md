@@ -170,6 +170,7 @@ and tell it what to start, such as the Linear tickets you want built. Then:
 - [Architecture](ARCHITECTURE.md): how athena is built, and why each decision went the way it did.
 - [Changelog](CHANGELOG.md): what changed in each release.
 - [Commands](docs/commands.md): the commands whose behaviour is more than their help line.
+- [Items](docs/items.md): what the dashboard asks of the human, and the rule that every ask says what it needs.
 - [The watch](docs/watch.md): how athena watches workers and pull requests, and when it wakes HQ.
 - [Modules](docs/modules.md): the optional modules, and how to write your own.
 - [Worktrees and cleanup](docs/workspaces.md): worktrees and scratch spaces, and how cleanup never loses work.

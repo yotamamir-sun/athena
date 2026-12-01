@@ -53,9 +53,35 @@ _WAITING = ("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTE
 _QUEUE_CHECK = re.compile(r"^merge[ _-]?queue$", re.I)
 
 
+def _state(check) -> str:
+    return str(check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
+
+
+def latest_runs(rollup) -> list:
+    """Each check's latest run: a rerun replaces the run it reran, failed or not. A check is its workflow and name (a status, its
+    context); the latest is the one started last, a run still going counting as the newest. Entries with no name are each their own."""
+    latest, order = {}, []
+    for i, c in enumerate(rollup or []):
+        if not isinstance(c, dict):
+            continue
+        name = c.get("name") or c.get("context") or ""
+        key = (c.get("workflowName") or "", name) if name else ("", f"#{i}")
+        started = str(c.get("startedAt") or c.get("createdAt") or "")
+        rank = (not c.get("completedAt") and _state(c) in _WAITING + ("",), started)  # unfinished first, then newest start
+        if key not in latest:
+            order.append(key)
+            latest[key] = (rank, c)
+        elif rank >= latest[key][0]:
+            latest[key] = (rank, c)
+    return [latest[k][1] for k in order]
+
+
 def reduce_checks(rollup) -> str:
-    """success, failure, pending or none, in the old athena's words: the watch's `checks` lines and watch.json carry them."""
-    states = [str(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in rollup or []]
+    """success, failure, pending or none, in the old athena's words: the watch's `checks` lines and watch.json carry them. Only each
+    check's latest run counts, and a pending one is never failing. A bot queue's pending `merge-queue` status is a place in a queue (or
+    a stale one after the PR left it), not CI: it is not counted."""
+    states = [_state(c) for c in latest_runs(rollup)
+              if not (_QUEUE_CHECK.match(c.get("name") or c.get("context") or "") and _state(c) in _WAITING)]
     if not states:
         return "none"
     if any(s in _FAILED for s in states):
@@ -65,15 +91,53 @@ def reduce_checks(rollup) -> str:
     return "success"
 
 
+_IN_QUEUE = re.compile(r"^\s*Position \d+ of \d+ in the merge queue", re.I)
+QUEUE_TEXT_AGE = 7 * 86400
+
+
 def _queued(data) -> bool:
-    """In a merge queue: GitHub's own (`isInMergeQueue`), or a bot queue's pending `merge-queue` check."""
-    if data.get("isInMergeQueue"):
-        return True
-    for check in data.get("statusCheckRollup") or []:
-        state = str(check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
-        if _QUEUE_CHECK.match(check.get("name") or check.get("context") or "") and state in _WAITING:
-            return True
-    return False
+    """In GitHub's own merge queue (`isInMergeQueue`). A bot queue's pending `merge-queue` status is not enough: it stays pending after a
+    drop ("Left the merge queue", "Not in the merge queue: <why>"), and gh's rollup leaves its text out. with_queue reads that text."""
+    return bool(data.get("isInMergeQueue"))
+
+
+def _queue_text_file():
+    return store.path("run", "queue-text.json")
+
+
+def queue_text(slug, head, at) -> tuple:
+    """(the bot queue's `merge-queue` status text for this head, whether it is known) from the REST combined status, asked once per head
+    and status time (`at`) and kept in run/queue-text.json; GitHub not answering keeps the last text for this head."""
+    known = store.read_dict(_queue_text_file())
+    key = f"{slug}@{head}".lower()
+    last = known.get(key) if isinstance(known.get(key), dict) else None
+    if last is not None and last.get("at") == at:
+        return str(last.get("text") or ""), True
+    try:
+        found = json.loads(gh("api", f"repos/{slug}/commits/{head}/status") or "null")
+    except (GhError, ValueError):
+        return (str(last.get("text") or ""), True) if last is not None else ("", False)
+    text = ""
+    for status in (found or {}).get("statuses") or [] if isinstance(found, dict) else []:
+        if _QUEUE_CHECK.match(str(status.get("context") or "")):
+            text = str(status.get("description") or "")
+            break
+    now = time.time()
+    keep = {k: v for k, v in known.items() if isinstance(v, dict) and now - float(v.get("ts") or 0) < QUEUE_TEXT_AGE}
+    keep[key] = {"at": at, "text": text, "ts": now}
+    store.write_json(_queue_text_file(), keep)
+    return text, True
+
+
+def with_queue(p: dict, slug) -> dict:
+    """p, queued when a bot merge queue holds it: its `merge-queue` status is pending and its text says "Position n of m in the merge
+    queue". Run where the PR is fetched, never on a render; anything else (left, not in the queue, unknown) is not queued."""
+    check = p.get("queue") if isinstance(p.get("queue"), dict) else None
+    if p.get("queued") or not check or check.get("state") not in _WAITING or not slug or not p.get("head"):
+        return p
+    text, _ = queue_text(slug, p["head"], str(check.get("at") or ""))
+    p["queued"] = bool(_IN_QUEUE.match(text))
+    return p
 
 
 def _queue_check(data):
@@ -125,7 +189,7 @@ def summary(repo, branch):
         if not slug:
             return None
         found = json.loads(gh("pr", "view", branch, "--repo", slug, "--json", FIELDS) or "null")
-        return {**reduce(found), "slug": slug} if found else None
+        return with_queue({**reduce(found), "slug": slug}, slug) if found else None
     except GhError as exc:
         global last_error
         if "no pull requests found" not in str(exc).lower():
@@ -207,6 +271,8 @@ def move(p: dict, live: bool, human_merge: bool, review=None, reported=False, ci
     green = p.get("checks") == "success" or p.get("checks") == "none" and ci is False
     if p.get("draft"):
         return out("draft", "draft", False)
+    if p.get("queued"):  # in a merge queue it is never the human's move, whatever the checks read meanwhile
+        return out("approved · in merge queue" if p.get("review") == "APPROVED" else "in merge queue", "queued", False)
     if p.get("checks") == "failure":
         return out("checks failing", "failing", not live)
     if p.get("review") == "CHANGES_REQUESTED":

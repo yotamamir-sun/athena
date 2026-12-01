@@ -32,7 +32,7 @@ GOLDEN = {
     "items": {"required": {"next": (int,), "items": (list,)}, "fields": {}},  # asks.py:125-141: a float `next` falls back to 1 and reuses ids
     "item": {  # asks.py:191-282, cli.py:253-260, handoff.py:96-104, dash/items.go:53-126
         "required": {"id": STR, "text": STR},
-        "fields": {"kind": STR, "why": STR, "pr": STR, "body": STR, "words": STR, "name": STR, "next": STR, "created": NUM, "updated": NUM, "due": NUM, "resolved": NUM, "resolved_note": STR,
+        "fields": {"kind": STR, "why": STR, "pr": STR, "body": STR, "words": STR, "name": STR, "next": STR, "created": NUM, "updated": NUM, "due": NUM, "resolved": NUM, "resolved_note": STR, "need": STR,
                    "rec": STR, "auto": (bool,), "stakes": (list,), "options": (list,), "log": (list,), "snooze": (dict,), "applied": (dict,), "workers": (list,), "links": (list,), "requests": (list,)},
     },
     "snooze": {"required": {"until": NUM, "at": NUM}, "fields": {}},  # cli.py:254 `i["snooze"].get("until")`, items.go:111
@@ -127,7 +127,7 @@ class Shapes(Case):
         now = time.time()
         items.add("one", options=["yes:reply", "no"], body="b", rec="yes", auto=True, workers=["w"], links=["http://x"], requests=["r1"], now=now)
         items.add("two", now=now)
-        items.edit("a2", text="two again", why="y", next="you")
+        items.edit("a2", text="two again", why="y", next="you", need="Say which")
         items.snooze("a1", "1d", now=now)
         items.resolve("a2", "done", now=now)
         data = store.read_json(store.path("needs-you.json"))

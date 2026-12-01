@@ -559,7 +559,7 @@ class WhoseMove(Case):
     def test_a_merge_queue_is_read_from_the_check_and_isInMergeQueue(self):
         from athena.caps import prs
         data = {"state": "OPEN", "reviewDecision": "APPROVED", "statusCheckRollup": [{"name": "merge-queue", "status": "QUEUED"}]}
-        self.assertTrue(prs.reduce(data)["queued"])
+        self.assertFalse(prs.reduce(data)["queued"], "a bot queue's status is queued only by its text (prs.with_queue)")
         self.assertTrue(prs.reduce({"isInMergeQueue": True})["queued"])
         self.assertEqual(prs.move({**self.base, "review": "APPROVED", "queued": True}, False, False)["what"], "approved · in merge queue")
 
@@ -908,7 +908,7 @@ class DashButtons(Case):
 
     def test_a_result_offers_done_snooze_and_reply(self):
         """Every item takes a Reply (the dash's Tickets v2): HQ reads it with what it answers, and the result stays open."""
-        items.add("The report", name="Report", kind="result")
+        items.add("The report", name="Report", kind="result", need="Read it")
         self.assertEqual(self.post({"item": "a1", "text": "thanks"})[0], 202)
         self.assertEqual(self.post({"item": "a1", "option": "yes"})[0], 422, "still no option to answer")
         entry = self.entry()

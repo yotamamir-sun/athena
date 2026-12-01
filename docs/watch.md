@@ -89,10 +89,15 @@ stacked one, a retired worker's while open) in the repos of config `queue_repos`
 off), and requeues it by itself when the drop was a flake (`queue_drops` in `athena/caps/follow.py`).
 
 **How it reads a drop.** Each follow fetch (every two minutes) looks at the `merge-queue` commit status on the PR's head, which goes
-pending with `Left the merge queue: <reason>`. gh's `statusCheckRollup` leaves the description out, so the REST combined status
+pending with `Left the merge queue: <reason>` (or `Not in the merge queue: <reason>`, such as a conflict with the base branch). gh's `statusCheckRollup` leaves the description out, so the REST combined status
 (`repos/<owner/repo>/commits/<head>/status`) is read, once each time the status changes. Before a drop counts, `compare/<base>...<head>`
 must show the head is not on its base (`ahead_by` above 0): the queue can merge a PR and GitHub still show it Closed. A merged PR, one
 still in the queue or not yet queued, and a closed one are never told.
+
+**When a PR counts as queued.** A PR is in a merge queue, and so never the human's move, when GitHub's own queue holds it
+(`isInMergeQueue`), or when its `merge-queue` status is pending and its text, read the same REST way (`prs.with_queue`, once per head
+and status change, kept in `run/queue-text.json`), says `Position <n> of <m> in the merge queue`. A pending status with any other
+text, or none known, is not queued: the status stays pending after a drop.
 
 **What it does.** For a drop because `a required check failed` on a PR approved with auto-merge on, it runs the pr-ci skill's one-shot
 verdict on the same head (`python3 ~/.claude/skills/pr-ci/pr_ci.py <n> --repo <owner/repo> --sha <head>`). `READY` means the failure

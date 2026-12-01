@@ -114,6 +114,36 @@ def _check_title(text):
     return text
 
 
+NEED_MAX = 200
+NEED_HINT = ('add --need "<what you must do>", for example --need "Approved and green: click Auto-merge"')
+
+
+def needs_one(item) -> bool:
+    """An open item whose next move is the human's must say what it needs from them: its need, or, for a decision, its options."""
+    if not is_open(item) or item.get("next") != "you" or str(item.get("need") or "").strip():
+        return False
+    return not (item.get("kind") == "decision" and item.get("options"))
+
+
+def _check_need(item):
+    if needs_one(item):
+        what = "a decision with no options" if item.get("kind") == "decision" else f"a {item.get('kind') or 'request'}"
+        raise UserError(f"{what} whose next move is yours must say what it needs from you: {NEED_HINT}"
+                        + (", or give it --option" if item.get("kind") == "decision" else ""))
+
+
+def _clean_need(text) -> str:
+    text = " ".join(str(text or "").split())
+    if len(text) > NEED_MAX:
+        raise UserError(f"--need is {len(text)} characters; at most {NEED_MAX}: what the human must do, in one line")
+    return text
+
+
+def missing_needs() -> list:
+    """Open items in Needs you or Ready for you that do not say what they need from the human."""
+    return [i for i in load()["items"] if needs_one(i)]
+
+
 def _check_default(item):
     if item.get("auto"):
         if not item.get("rec"):
@@ -294,9 +324,10 @@ def pr_key(pr):
 
 
 def add(text, name=None, kind=None, next_=None, why="", body="", options=(), rec=None, auto=False, stakes=(), due=None,
-        words=None, requests=(), workers=(), pr=None, links=(), fyi=False, now=None, previews=()) -> dict:
+        words=None, requests=(), workers=(), pr=None, links=(), fyi=False, now=None, previews=(), need="") -> dict:
     now = time.time() if now is None else now
     text = _check_title(text)
+    need = _clean_need(need)
     if len(body or "") > BODY_MAX:
         raise UserError(f"the body is {len(body)} characters; at most {BODY_MAX}")
     kind = kind or ("decision" if options else "request")
@@ -308,6 +339,8 @@ def add(text, name=None, kind=None, next_=None, why="", body="", options=(), rec
     opts = _options(options)
     if len(opts) > (4 if body else 2):
         raise UserError("at most 2 options, 4 with a body")
+    if not fyi:
+        _check_need({"kind": kind, "next": next_, "need": need, "options": opts})
     due = parse_due(due, now) if isinstance(due, str) else due
     links = [parse_link(link) if isinstance(link, str) else link for link in links or ()]
     stakes = parse_stakes(stakes)
@@ -320,7 +353,7 @@ def add(text, name=None, kind=None, next_=None, why="", body="", options=(), rec
         data["next"] = number + 1
         item = {"id": f"a{number}", "kind": kind, "text": text, "why": why or "", "options": opts,
                 "name": name or derive_name(text), "next": next_, "created": int(now), "updated": int(now), "log": []}
-        for key, value in (("body", body), ("words", words), ("due", due), ("pr", pr), ("rec", rec),
+        for key, value in (("need", need), ("body", body), ("words", words), ("due", due), ("pr", pr), ("rec", rec),
                            ("requests", list(requests)), ("workers", list(workers)), ("links", list(links)),
                            ("stakes", list(stakes))):
             if value:
@@ -367,11 +400,13 @@ def edit(item_id, now=None, **fields) -> dict:
                 value = parse_stakes(value)
             elif key == "pr":
                 value = pr_key(value)
+            elif key == "need":
+                value = _clean_need(value)
             elif key == "body" and len(value) > BODY_MAX:
                 raise UserError(f"the body is {len(value)} characters; at most {BODY_MAX}")
             if key == "auto" and value is False:
                 item.pop("auto", None)
-            elif value in ("", None, []) and key in ("due", "pr", "stakes", "body"):
+            elif value in ("", None, []) and key in ("due", "pr", "stakes", "body", "need"):
                 item.pop(key, None)
             else:
                 item[key] = value
@@ -381,6 +416,8 @@ def edit(item_id, now=None, **fields) -> dict:
         if item.get("stakes") and item.get("auto") and fields.get("auto") is not True:
             item.pop("auto")
         _check_default(item)
+        if {"next", "kind", "need", "options"} & set(changed):  # what can break the rule; a body or why edit on an item filed before
+            _check_need(item)  # it still goes through, and check-needs lists it. Refused: nothing is saved, the item stays as it was
         item.pop("snooze", None)
         _log(item, "edited: " + ", ".join(changed), now)
         save(data)
@@ -458,6 +495,7 @@ def dash_done(item_id, now=None) -> dict:
 
 
 WINDOW_CLOSED = "worker window closed in Rex"
+WINDOW_CLOSED_NEED = "You closed {name}'s window: tell athena to restart the work, or mark it Done"
 
 
 def window_closed(name, now=None) -> list:
@@ -472,6 +510,7 @@ def window_closed(name, now=None) -> list:
             if (is_open(item) and item.get("kind") in ("request", "promise") and item.get("workers") == [name] and not item.get("pr")
                     and not any(entry.get("text") == WINDOW_CLOSED for entry in item.get("log") or [])):
                 item["next"] = "you"
+                item["need"] = item.get("need") or WINDOW_CLOSED_NEED.format(name=name)
                 _log(item, WINDOW_CLOSED, now)
                 turned.append(item["id"])
         if turned:
@@ -608,7 +647,7 @@ def queue(now=None, permissions=False) -> list:
             entry["pr"] = f"{pill.group(1)}#{pill.group(2)}"
             entry["url"] = f"https://github.com/{pill.group(1)}/pull/{pill.group(2)}"
         elif item:
-            entry["ask"] = {k: item[k] for k in ("name", "kind", "text", "why", "pr", "body", "words", "rec")
+            entry["ask"] = {k: item[k] for k in ("name", "kind", "text", "need", "why", "pr", "body", "words", "rec")
                             if item.get(k)}
         else:
             entry["ask"] = None
@@ -711,6 +750,8 @@ def _configure(p):
     a.add_argument("title")
     for flag in ("--name", "--kind", "--next", "--why", "--body", "--due", "--words", "--pr", "--rec"):
         a.add_argument(flag)
+    a.add_argument("--need", default="", help="what the human must do, one line; required when --next is you, unless a decision's "
+                   "options say it")
     a.add_argument("--body-file")
     a.add_argument("--option", action="append", default=[])
     a.add_argument("--request", action="append", default=[])
@@ -726,6 +767,7 @@ def _configure(p):
     e.add_argument("id")
     for flag in ("--title", "--name", "--kind", "--next", "--why", "--body", "--due", "--pr", "--rec", "--words"):
         e.add_argument(flag)
+    e.add_argument("--need", help="what the human must do, one line; empty clears it")
     e.add_argument("--body-file")
     e.add_argument("--words-file")
     e.add_argument("--option", action="append")
@@ -753,6 +795,7 @@ def _configure(p):
     r.add_argument("--days", type=int, default=7)
     c = sub.add_parser("check")
     c.add_argument("--days", type=int, default=7)
+    sub.add_parser("check-needs", help="open items whose next move is yours that do not say what they need; exits 1 when any")
     i = sub.add_parser("ignore")
     i.add_argument("ids", nargs="+")
 
@@ -781,13 +824,14 @@ def _run(args):
     action = args.action
     if action == "add":
         item = add(args.title, args.name, args.kind, args.next, args.why or "", _body(args) or "", args.option, args.rec,
-                   args.auto, args.stakes, args.due, _words(args), args.request, args.worker, args.pr, args.link, args.fyi, previews=args.preview)
+                   args.auto, args.stakes, args.due, _words(args), args.request, args.worker, args.pr, args.link, args.fyi, previews=args.preview,
+                   need=args.need)
         print(f"{item['id']} {item['name']}")
     elif action == "edit":
         item = edit(args.id, text=args.title, name=args.name, kind=args.kind, next=args.next, why=args.why,
                     body=_body(args), due=args.due, pr=args.pr, rec=args.rec, words=_words(args), options=args.option,
                     requests=args.request, workers=args.worker, links=args.link, stakes=args.stakes,
-                    auto=True if args.auto else False if args.no_auto else None)
+                    auto=True if args.auto else False if args.no_auto else None, need=args.need)
         print(f"{item['id']} {item['name']}")
     elif action == "body":
         item = edit(args.id, body=_read(args.file).strip("\n"))
@@ -808,6 +852,11 @@ def _run(args):
         for r in rows:
             print(f"{r['id']:<6} {r.get('item') or '-':<24} {r['text'][:100]}")
         return 1 if action == "check" and rows else 0
+    elif action == "check-needs":
+        rows = missing_needs()
+        for i in rows:
+            print(f"{_row(i)}\n       fix: athena item edit {i.get('id')} --need \"<what the human must do>\"")
+        return 1 if rows else 0
     elif action == "ignore":
         for rid in args.ids:
             store.append_line(store.path("requests.jsonl"), {"ignore": rid, "ts": time.time()})
