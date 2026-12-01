@@ -336,7 +336,7 @@ h2 .view-toggle { margin-left: auto; display: flex; gap: 4px; font: 500 13px "In
 .view-toggle a[aria-current] { color: var(--bg); background: var(--ink); border-color: var(--ink); }
 /* The board: a column per stage, left to right, each scrolling sideways on a narrow window rather than wrapping. */
 main.tickets:has(.on-board) { max-width: 1880px; }
-.board { display: grid; grid-template-columns: repeat(8, minmax(196px, 1fr)); gap: 14px; overflow-x: auto; padding: 16px 0 4px; }
+.board { display: grid; grid-template-columns: repeat(6, minmax(210px, 1fr)); gap: 16px; overflow-x: auto; padding: 16px 0 4px; }
 .stage { min-width: 0; padding: 0 12px 8px; border-radius: 8px; background: var(--wash); }
 .stage h3 { margin: 0; padding: 10px 0 8px; display: flex; align-items: baseline; gap: 8px; border-bottom: 1px solid var(--rule);
   font: 600 13px "Instrument Sans", system-ui, sans-serif; letter-spacing: .04em; text-transform: uppercase; }

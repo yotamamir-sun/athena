@@ -39,7 +39,8 @@ APPROVED_GO = dict(review="APPROVED", checks="success",
 
 
 class Columns(Case):
-    """Which column a PR's ticket sits in: the queue's own word for queued, whose move for approved, and why for stuck."""
+    """Which column a PR's ticket sits in: In merge queue on the queue's own word only; approved or auto-merge on is In review,
+    saying whose move; dropped is back In review, saying why; a stuck one that was never queued is in Stuck, saying why."""
 
     def col(self, **kw):
         idx = board(open_pr(**kw))
@@ -49,17 +50,18 @@ class Columns(Case):
         self.assertEqual(self.col(queued=True, review="APPROVED", auto_merge=True), ("queued", "in merge queue"))
         self.assertEqual(self.col(queued=True), ("queued", "in merge queue"), "GitHub's own queue holds it, approved or not")
 
-    def test_approved_not_queued_is_the_humans_go(self):
-        """#12062: approved, green, auto-merge off, not queued. Never In merge queue: Approved · your go, saying whose move."""
-        self.assertEqual(self.col(**APPROVED_GO), ("approved", "approved · your go to merge"))
-        self.assertEqual(self.col(review="APPROVED", checks="success"), ("approved", "approved · your go to merge"), "no move yet")
-        self.assertEqual(self.col(checks="success", move=Move(label="your go to merge", kind="mergeable", needs=True)),
-                         ("approved", "your go to merge"), "no review required")
+    def test_approved_not_queued_is_in_review_saying_whose_move(self):
+        """#12062: approved, green, auto-merge off, not queued. The only queue column is In merge queue (a161): In review."""
+        self.assertEqual(self.col(**APPROVED_GO), ("review", "in review · approved · your go to merge"))
+        self.assertEqual(self.col(review="APPROVED", checks="success"), ("review", "in review · approved, not in the merge queue"),
+                         "no move yet")
+        self.assertEqual(self.col(checks="success", move=Move(label="your go to merge", kind="mergeable", needs=True))[0], "review",
+                         "no review required")
 
-    def test_approved_with_auto_merge_on_waits_outside_the_queue(self):
+    def test_approved_with_auto_merge_on_is_in_review_until_queued(self):
         self.assertEqual(self.col(**{**APPROVED_GO, "auto_merge": True,
                                      "move": Move(label="approved · auto-merge on", kind="queued", needs=False)}),
-                         ("automerge", "approved · auto-merge on, not queued yet"))
+                         ("review", "in review · approved · auto-merge on"))
 
     def test_dropped_is_back_in_review_and_says_why(self):
         """The human (a161): kicked out of the queue, for whatever reason, it is back In review until fixed and queued again."""
@@ -69,6 +71,17 @@ class Columns(Case):
                          ("review", "back in review: dropped from the merge queue · conflicts"))
         self.assertEqual(self.col(review="APPROVED", auto_merge=True, dropped=True, queued=True), ("queued", "in merge queue"),
                          "queued again: the queue's word now wins")
+
+    def test_a_dropped_pr_whose_fix_was_pushed_stays_in_review(self):
+        """Dropped, then a fix pushed: the new head has no queue status yet, so nothing says dropped any more, but nothing says
+        queued either. The approval is kept and auto-merge is on: In review, never In merge queue, until the queue holds it."""
+        dropped = self.col(**{**APPROVED_GO, "auto_merge": True, "dropped": True, "checks": "failure"})
+        self.assertEqual(dropped[0], "review")
+        fixed = {**APPROVED_GO, "head": "new-head", "auto_merge": True, "checks": "pending",
+                 "move": Move(label="approved · auto-merge on", kind="queued", needs=False)}
+        self.assertEqual(self.col(**fixed), ("review", "in review · approved · auto-merge on"), "pushed, not requeued yet")
+        self.assertEqual(self.col(**{**fixed, "checks": "success"})[0], "review", "green, still not queued")
+        self.assertEqual(self.col(**{**fixed, "queued": True})[0], "queued", "only once the queue holds it")
 
     def test_platform_11860_dropped_on_a_flaky_check(self):
         """PLT-7802's platform#11860: approved, auto-merge on, dropped by the queue on a flaky check. In review, never In merge
@@ -102,12 +115,13 @@ class Columns(Case):
         self.assertEqual(idx.tickets["PLT-1"].stage, "stuck", "its last PR, #3, is stuck")
         html = page.Page(NOW).tickets_main(idx)
         self.assertEqual(re.findall(r'<h3 id="h-stage-[a-z]+">([^<]+) <span', html),
-                         ["Filed", "In progress", "In review", "Stuck", "Approved · your go", "Auto-merge on", "In merge queue", "Merged"])
+                         ["Filed", "In progress", "In review", "Stuck", "In merge queue", "Merged"],
+                         "the one queue column is In merge queue: no Approved or Auto-merge on column")
         card = column_of(html, "stuck")
         self.assertIn('<span class="queue-state in">in merge queue</span>', card, "#2's line says it is queued")
         self.assertIn('<span class="queue-state stuck">stuck: checks failing</span>', card, "#3's says why it is stuck")
         self.assertIn("stuck: checks failing", card)
-        for key in ("approved", "automerge", "queued"):
+        for key in ("review", "queued"):
             self.assertIn('<p class="empty">None.</p>', column_of(html, key))
 
 

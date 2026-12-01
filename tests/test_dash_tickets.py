@@ -283,12 +283,12 @@ class Board(Case):
         _, idx = index(s)
         html = page.Page(NOW).tickets_main(idx)
         self.assertEqual(re.findall(r'<section class="stage" data-stage="([a-z]+)"', html),
-                         ["filed", "progress", "review", "stuck", "approved", "automerge", "queued", "merged"], "left to right")
+                         ["filed", "progress", "review", "stuck", "queued", "merged"], "left to right")
         self.assertEqual(re.findall(r'<h3 id="h-stage-[a-z]+">([^<]+) <span', html),
-                         ["Filed", "In progress", "In review", "Stuck", "Approved · your go", "Auto-merge on", "In merge queue", "Merged"])
+                         ["Filed", "In progress", "In review", "Stuck", "In merge queue", "Merged"])
         cols = {k: re.findall(r'<li id="t-([a-z0-9-]+)"', column_of(html, k)) for k, _ in tickets.STAGES}
         self.assertEqual(cols, {"filed": ["abc-206"], "progress": ["abc-203"], "review": ["abc-201", "abc-205"],
-                                "stuck": ["abc-202", "abc-204"], "approved": [], "automerge": [], "queued": [], "merged": ["abc-207"]},
+                                "stuck": ["abc-202", "abc-204"], "queued": [], "merged": ["abc-207"]},
                          "ABC-201 has auto-merge on but no approval: in review, never queued; ABC-202's open PR fails its checks, "
                          "ABC-204's has neither an approval nor a reviewer")
         self.assertEqual(sum(len(c) for c in cols.values()), len(idx.shown), "every ticket in exactly one column")
@@ -361,10 +361,10 @@ class Stages(Case):
 
     def test_approved_or_queued(self):
         for kw, col, word in (
-                ({"review": "APPROVED"}, "approved", "approved · your go to merge"),
-                ({"move": state.Move(kind="approved", label="approved · your go to merge", needs=True)}, "approved",
-                 "approved · your go to merge"),
-                ({"review": "APPROVED", "auto_merge": True}, "automerge", "approved · auto-merge on, not queued yet"),
+                ({"review": "APPROVED"}, "review", "in review · approved, not in the merge queue"),
+                ({"move": state.Move(kind="approved", label="approved · your go to merge", needs=True)}, "review",
+                 "in review · approved · your go to merge"),
+                ({"review": "APPROVED", "auto_merge": True}, "review", "in review · approved, not in the merge queue"),
                 ({"queued": True}, "queued", "in merge queue"),
                 ({"review": "APPROVED", "auto_merge": True, "queued": True}, "queued", "in merge queue")):
             self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, **kw)})), col, kw)
@@ -383,8 +383,8 @@ class Stages(Case):
         merged = PR(number=1, url="https://github.com/acme/web/pull/1", title="PLT-1: first", state="MERGED")
         self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2, requested=["alex"])})),
                          "review")
-        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2, review="APPROVED")})),
-                         "approved")
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2, queued=True)})),
+                         "queued")
         _, idx = fixture()
         self.assertEqual(idx.tickets["ABC-202"].stage, "stuck", "the fixture's api#77 merged, api#80 open and failing its checks")
 

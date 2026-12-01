@@ -11,13 +11,13 @@ A ticket is a Linear id such as PLT-1234. It comes from, in order of trust:
   has shown its team prefix (PLT): so "UTF-8" or a branch named fix-2 is never a ticket.
 A worker with none of these (athena's own, such as athena-tickets) has no ticket.
 
-Each ticket sits in one stage of the board, left to right (STAGES): Filed, In progress, In review, Stuck, Approved · your go,
-Auto-merge on, In merge queue, Merged; and answers (Reply, Discuss) for one row of the main screen, its target: its newest open item,
-else its last PR's row, else its worker's. A ticket is placed by its last PR (the most recently opened one not closed unmerged), never
-by the best of several. In merge queue holds only a PR the queue's own status says it holds right now (prs.with_queue); one the queue
-dropped, for any reason, is back In review until it is fixed and queued again, its card saying why. An approved PR outside the queue
-says whose move it is, and a stuck one that was never queued (checks failing, conflicts, not approved with no reviewer) says why,
-never looking queued or quiet."""
+Each ticket sits in one stage of the board, left to right (STAGES): Filed, In progress, In review, Stuck, In merge queue, Merged;
+and answers (Reply, Discuss) for one row of the main screen, its target: its newest open item, else its last PR's row, else its
+worker's. A ticket is placed by its last PR (the most recently opened one not closed unmerged), never by the best of several. In
+merge queue holds only a PR the queue's own status says it holds right now (prs.with_queue): approved or auto-merge on is not enough,
+and such a PR is In review, its card saying whose move it is. One the queue dropped, for any reason, is back In review until it is
+really queued again, a fix pushed to a new head included, its card saying why. A stuck one that was never queued (checks failing,
+conflicts, not approved with no reviewer) is in Stuck and says why, never looking queued or quiet."""
 import re
 from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Set
@@ -32,9 +32,8 @@ _LINEAR = re.compile(r"https://linear\.app/([A-Za-z0-9_-]+)/issue/([A-Za-z]{2,6}
 _ROW_TICKET = re.compile(r"^[a-z]{2,6}-[1-9][0-9]{0,6}$")
 
 # The board's columns, left to right: (key, heading).
-STAGES = (("filed", "Filed"), ("progress", "In progress"), ("review", "In review"), ("stuck", "Stuck"),
-          ("approved", "Approved · your go"), ("automerge", "Auto-merge on"), ("queued", "In merge queue"), ("merged", "Merged"))
-_ORDER = {k: i for i, (k, _) in enumerate(STAGES)}
+STAGES = (("filed", "Filed"), ("progress", "In progress"), ("review", "In review"), ("stuck", "Stuck"), ("queued", "In merge queue"),
+          ("merged", "Merged"))
 
 
 def norm(prefix: str, number: str) -> str:
@@ -119,7 +118,6 @@ class TicketPR:
     approved: bool = False  # GitHub's review decision, or its move, says approved
     auto_merge: bool = False  # GitHub's autoMergeRequest is set
     queued: bool = False  # in the merge queue, by the queue's own status (prs.with_queue)
-    your_go: bool = False  # its move is the human's merge: approved and green, or green with no review required
     stuck: str = ""  # why an open PR is stuck: checks failing, conflicts, dropped from the queue, not approved, no reviewer
     dropped: bool = False  # the merge queue dropped it (prs.with_queue): back in review until it is queued again
     created: float = 0.0  # when it was opened: a ticket is placed by its last PR
@@ -137,11 +135,7 @@ class TicketPR:
             return "review"  # kicked out of the queue, for whatever reason: in review until fixed and queued again
         if self.stuck:
             return "stuck"
-        if self.approved and self.auto_merge:
-            return "automerge"
-        if self.approved or self.your_go:
-            return "approved"
-        return "review"
+        return "review"  # approved, auto-merge on or not: in review until the queue really holds it
 
 
 @dataclass
@@ -332,7 +326,7 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
                           review={"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested"}.get(p.review, ""),
                           waits_on=waits.get(k, ""), branch=p.branch, label=labels.get(k, p.move.label if p.move else ""),
                           approved=approved(p), auto_merge=p.auto_merge, queued=p.queued, stuck=stuck_why(p),
-                          your_go=p.move is not None and p.move.kind in ("approved", "mergeable"), dropped=p.dropped and not p.queued,
+                          dropped=p.dropped and not p.queued,
                           created=p.created, number=p.number)
             if tp.state == "open":
                 tp.split = status_split(p, k, v.posted)
@@ -427,22 +421,18 @@ def _stuck_word(tk: Ticket) -> str:
 
 
 def _review_word(tk: Ticket) -> str:
-    """In review, or back in it: its last PR left the merge queue, and why."""
+    """In review, and whose move it is: back in it once its last PR left the merge queue, and why; approved and not queued, as its
+    PR's row says it (approved · your go to merge, approved · auto-merge on)."""
     last = last_pr(tk)
-    if last is None or not last.dropped:
-        return tk.state
-    why = last.stuck if last.stuck and last.stuck != "dropped from the queue" else ""
-    return "back in review: dropped from the merge queue" + (f" · {why}" if why else "")
+    if last is not None and last.dropped:
+        why = last.stuck if last.stuck and last.stuck != "dropped from the queue" else ""
+        return "back in review: dropped from the merge queue" + (f" · {why}" if why else "")
+    if last is not None and last.approved:
+        return "in review · " + (last.label if last.label.startswith("approved") else "approved, not in the merge queue")
+    return tk.state
 
 
-def _approved_word(tk: Ticket) -> str:
-    """An Approved · your go ticket's word: whose move, as its PR's row says it (approved · your go to merge)."""
-    labels = [p.label for p in _open(tk) if p.stage() == "approved" and p.label]
-    return labels[0] if labels else "approved · your go to merge"
-
-
-_WORDS = {"review": _review_word, "stuck": _stuck_word, "approved": _approved_word, "automerge": lambda tk: "approved · auto-merge on, not queued yet",
-          "queued": lambda tk: "in merge queue"}
+_WORDS = {"review": _review_word, "stuck": _stuck_word, "queued": lambda tk: "in merge queue"}
 
 
 def target(tk: Ticket, asks) -> str:
