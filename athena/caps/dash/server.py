@@ -63,6 +63,8 @@ class FullView:
     pr: Optional[view.PRView] = None
     timeline: list = field(default_factory=list)
     actions: Optional[view.Actions] = None
+    need: str = ""  # its row's "Needed from you" line
+    carried: Optional[view.Actions] = None  # its row's PR buttons
     auto_at: float = 0.0
     done: bool = False
     snooze: bool = False
@@ -422,6 +424,9 @@ class Server:
             fv.state = "open"
         fv.done, fv.snooze = True, not a.snoozed(now)
         fv.actions = v.actionable.get(a.id)
+        row = rows.get("ask-" + a.id)
+        if row is not None:
+            fv.need, fv.carried = row.need, row.carried
         if a.auto and a.applied is None:
             fv.auto_at = view.apply_at(a, snap.last_seen, now)
         return fv

@@ -908,7 +908,7 @@ class DashButtons(Case):
 
     def test_a_result_offers_done_snooze_and_reply(self):
         """Every item takes a Reply (the dash's Tickets v2): HQ reads it with what it answers, and the result stays open."""
-        items.add("The report", name="Report", kind="result")
+        items.add("The report", name="Report", kind="result", need="Read it")
         self.assertEqual(self.post({"item": "a1", "text": "thanks"})[0], 202)
         self.assertEqual(self.post({"item": "a1", "option": "yes"})[0], 422, "still no option to answer")
         entry = self.entry()

@@ -5,7 +5,7 @@ import html
 import re
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -32,6 +32,11 @@ SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent"
              "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
 SAME = {"request-review": "review-post"}  # both request the reviewers: one queued, the other waits too
 HOLDS = {"go", "post-open-prs"}  # one at a time: while one is queued, no other button answer for the PR
+# An item in Needs you or Ready for you says what it needs from the human ("Needed from you: ..."): its own need, else its PR's
+# state, else a decision's options. One filed before `--need` with none of these says so (`athena item check-needs` lists them).
+NEED_UNSTATED = "not stated: athena never said what this needs from you. Ask it in HQ, or mark it Done if nothing is left"
+PR_NEED = {"unrequested": "Ready to send", "failing": "Checks failing", "approved": "Approved and green", "mergeable": "Ready to merge",
+           "changes": "Changes requested", "awaiting": "Waiting on review"}
 DOCTOR_FIX = "Install its service to run it every minute: athena services install. To check once now: athena doctor --fix."
 
 
@@ -138,6 +143,8 @@ class Item:
     nudge: bool = False  # it waits on an idle or exited worker: HQ usually owes it a nudge
     split: List[Part] = field(default_factory=list)  # an Awaiting review row's: where it stands in sending and merging
     tickets: List[str] = field(default_factory=list)  # the tickets it belongs to (caps/dash/tickets.py), for the ticket filter
+    need: str = ""  # an item's "Needed from you" line, in Needs you and Ready for you
+    carried: Optional[Actions] = None  # an item's PR's buttons (item pr:<key>), the PR's own row's, on the item's row and full view
 
     def lead(self) -> str:
         return self.title if not self.href and self.title else self.name
@@ -308,6 +315,9 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
                 v.actionable[it.actions.item] = it.actions
     for key, acts in v.replies.items():
         v.actionable.setdefault(key, acts)  # one shown on a worker's row, or snoozed: its full view and its ticket still reply
+    for it in v.needs_you + v.ready:  # a PR with a row of its own answers by that row's buttons, the same as these
+        if it.carried is not None:
+            v.actionable.setdefault(it.carried.item, it.carried)
     return v
 
 
@@ -356,6 +366,8 @@ def place_items(v: View, s: Snapshot, now: float):
         for it in group:
             rows[it.id] = it
     merged = merged_prs(s)
+    prs = pr_index(s)
+    pr_rows = {it.actions.item: it.actions for it in v.needs_you + v.awaiting if it.actions is not None and it.actions.for_pr}
     for a in s.asks:
         title, _ = a.title()
         it = Item(id="ask-" + a.id, name=a.name or "Untitled item", href="/item/" + a.id, call=inline(without_name(title, a.name)),
@@ -384,6 +396,7 @@ def place_items(v: View, s: Snapshot, now: float):
                 label, verb = a.applied.label, "athena took the rec on its own: "
             it.icon, it.badge, it.label = "ready", True, verb + label
             acts.done, acts.undo = True, label
+            it.need = a.need or f"nothing, unless you object: Undo takes back {label}, Done keeps it"
             v.ready.append(it)
             continue
         if a.id in queued and a.kind != "decision":
@@ -410,6 +423,7 @@ def place_items(v: View, s: Snapshot, now: float):
         if a.kind not in ("result", "decision") and a.pr and a.pr in merged:
             it.icon, it.badge, it.label = "merged", True, "merged: done when you have looked"
             acts.snooze = True
+            it.need = a.need or "its PR merged: look at it, then mark it Done"
             v.ready.append(it)
             continue
         if a.kind != "decision" and a.next != "you":
@@ -420,12 +434,65 @@ def place_items(v: View, s: Snapshot, now: float):
                 row.name, row.href, row.item, row.next = it.name, it.href, a.id, a.next
                 row.finds += it.finds  # its ticket stays the ledger's `linear`: a worker's name is not a ticket
                 continue
+        if a.kind == "result" or a.next == "you":
+            carry(it, a, prs, pr_rows, v.open_prs)
         if a.kind == "result":
             v.ready.append(it)
         elif a.next == "you":
             v.needs_you.append(it)
         else:
             v.in_progress.append(it)
+
+
+def pr_index(s: Snapshot) -> dict:
+    """Every open PR the watch knows whose move it says, by key: a followed PR's own over a live worker's."""
+    out = {}
+    if s.watch:
+        for ww in s.watch.workers.values():
+            if ww.pr is not None and ww.pr.move is not None and ww.pr.state == "OPEN":
+                out.setdefault(pr_key(ww.pr.url), ww.pr)
+        for p in s.watch.prs.values():
+            if p.move is not None and p.state == "OPEN":
+                out[pr_key(p.url)] = p
+    return out
+
+
+def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, open_prs: bool):
+    """An item tied to a PR carries the buttons that PR's own row has (or would have, were it the human's move and shown), never its
+    Dismiss, Discuss or Reply: the item has its own. Its need line is its own need, else what the PR's state asks, else a decision's
+    options, else that athena never said. A decision's options are its answer: it carries nothing."""
+    key = a.pr.lower() if a.pr else ""
+    p = prs.get(key)
+    if key and a.kind != "decision":
+        found = pr_rows.get(PILL_ITEM + key)
+        if found is not None:
+            c = replace(found)
+        elif p is not None and p.move.needs:
+            c = pr_actions(Item(raw_pr=p), p.move, open_prs)
+        else:
+            c = None
+        if c is not None:
+            c.dismiss = c.discuss = c.reply = False
+            if c.on_row():
+                it.carried = c
+    it.need = a.need or (pr_need(p.move, it.carried) if it.carried is not None and p is not None else "")
+    if not it.need and a.kind == "decision" and a.options:
+        it.need = "Your call: " + either([o.label for o in a.options])
+    it.need = it.need or NEED_UNSTATED
+
+
+def either(words) -> str:
+    return " or ".join(words) if len(words) < 3 else ", ".join(words[:-1]) + " or " + words[-1]
+
+
+def pr_need(m, c: Actions) -> str:
+    """What a PR's state asks of the human, by the buttons it offers: "Approved and green: click Auto-merge or Merge"."""
+    lead = PR_NEED.get(m.kind) or m.label
+    buttons = [label for on, label in ((c.auto_merge, "Auto-merge"), (c.go, "Merge"), (c.review_post, "Review + post"),
+                                       (c.request_review, "Request reviewers"), (c.recheck, "Re-check")) if on]
+    if buttons:
+        return f"{lead}: click {either(buttons)}"
+    return f"{lead}: open the PR" if c.open_pr else lead
 
 
 def without_name(title: str, name: str) -> str:
@@ -542,6 +609,13 @@ def mark_sent(v: View, actions, now: float):
         a = it.actions
         if a is not None and a.for_pr and sent.get(a.item):
             it.sent = ", ".join(dict.fromkeys(SENT_TEXT[o] for o in sent[a.item]))
+            for option, attr in BUTTONS.items():
+                if any(clashes(q, option) for q in sent[a.item]):
+                    setattr(a, attr, False)
+    for it in v.needs_you + v.ready:
+        a = it.carried
+        if a is not None and sent.get(a.item):
+            it.sent = ", ".join(t for t in [it.sent] + list(dict.fromkeys(SENT_TEXT[o] for o in sent[a.item])) if t)
             for option, attr in BUTTONS.items():
                 if any(clashes(q, option) for q in sent[a.item]):
                     setattr(a, attr, False)

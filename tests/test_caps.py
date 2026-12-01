@@ -91,6 +91,73 @@ class Items(Case):
         self.assertEqual(out.returncode, 2)
 
 
+class Needs(Case):
+    """An item whose next move is the human's says what it needs from them: --need, or, for a decision, its options."""
+
+    def test_add_refuses_a_next_you_item_with_no_need(self):
+        for kind in ("request", "result", "promise", "incident"):
+            with self.assertRaises(UserError) as caught:
+                items.add("Itay: rule name on session", kind=kind, next_="you")
+            self.assertIn("--need", str(caught.exception), kind)
+        with self.assertRaises(UserError):
+            items.add("Which cloud?", kind="decision", next_="you")
+        self.assertEqual(items.load()["items"], [], "nothing filed")
+
+    def test_add_takes_one_with_a_need_or_a_decision_with_options(self):
+        item = items.add("Itay: rule name on session", kind="request", next_="you", need="Turn on Auto-merge for PLT-7863 #11978")
+        self.assertEqual(item["need"], "Turn on Auto-merge for PLT-7863 #11978")
+        self.assertEqual(items.add("Which cloud?", options=["AWS", "GCP"])["kind"], "decision")
+        self.assertEqual(items.add("Which cloud, really?", kind="decision", need="Pick one in Discuss")["next"], "you")
+        self.assertNotIn("need", items.add("Worker runs it", kind="request"))
+        self.assertTrue(items.add("Long done", kind="result", fyi=True)["resolved"], "an fyi is resolved: nothing needed")
+
+    def test_edit_holds_the_same_rule(self):
+        item = items.add("Worker runs it", kind="request")
+        with self.assertRaises(UserError):
+            items.edit(item["id"], next="you")
+        self.assertEqual(items.load()["items"][0]["next"], "athena", "nothing changed")
+        self.assertEqual(items.edit(item["id"], next="you", need="Say which repo")["need"], "Say which repo")
+        with self.assertRaises(UserError):
+            items.edit(item["id"], need="")
+        self.assertEqual(items.edit(item["id"], next="athena", need="")["next"], "athena")
+        self.assertNotIn("need", items.load()["items"][0], "an empty --need clears it")
+
+    def test_the_cli_takes_need(self):
+        out = self.cli("item", "add", "Itay: rule name on session", "--kind", "request", "--next", "you")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("--need", out.stderr)
+        out = self.cli("item", "add", "Itay: rule name on session", "--kind", "request", "--next", "you", "--need", "Click Auto-merge")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        out = self.cli("item", "edit", "a1", "--need", "Click Merge")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(items.load()["items"][0]["need"], "Click Merge")
+
+    def test_check_needs_lists_open_next_you_items_missing_one(self):
+        store.write_json(store.path("needs-you.json"), {"next": 6, "items": [
+            {"id": "a1", "kind": "request", "text": "Itay: rule name on session", "name": "Itay", "next": "you", "log": []},
+            {"id": "a2", "kind": "request", "text": "Has one", "name": "Has", "next": "you", "need": "Merge it", "log": []},
+            {"id": "a3", "kind": "request", "text": "Athena's", "name": "Mine", "next": "athena", "log": []},
+            {"id": "a4", "kind": "decision", "text": "Pick?", "name": "Pick", "next": "you", "options": [{"id": "a", "label": "A"}], "log": []},
+            {"id": "a5", "kind": "result", "text": "Old", "name": "Old", "next": "you", "resolved": 1, "log": []}]})
+        self.assertEqual([i["id"] for i in items.missing_needs()], ["a1"])
+        out = self.cli("item", "check-needs")
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertIn("a1", out.stdout)
+        self.assertNotIn("a2", out.stdout)
+        items.edit("a1", need="Click Auto-merge")
+        out = self.cli("item", "check-needs")
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, ""), out.stderr)
+
+    def test_athenas_own_next_you_items_say_what_they_need(self):
+        from athena.caps import limits
+        with mock.patch.object(caps, "get", return_value=items):
+            limits._sign_in_item()
+        store.write_json(store.path("needs-you.json"), {**items.load(), "items": items.load()["items"] + [
+            {"id": "a9", "kind": "request", "text": "w's job", "name": "Job", "next": "worker", "workers": ["w"], "log": []}]})
+        self.assertEqual(items.window_closed("w"), ["a9"])
+        self.assertEqual(items.missing_needs(), [])
+
+
 class Brief(Case):
     def test_rules(self):
         good = "GOAL: Build the thing.\nSCOPE: x\nACCEPTANCE:\n- The page returns 200 on /\nVERIFY: make check\nFORBIDDEN: y\n"

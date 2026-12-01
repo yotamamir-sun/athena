@@ -1215,3 +1215,106 @@ class OpenPRs(DashCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class NeededFromYou(DashCase):
+    """Every item in Needs you says what it needs from the human, and one tied to a PR carries that PR's buttons."""
+
+    ITEM = ('{"id": "a1", "kind": "request", "text": "Itay: rule name on session", "name": "Itay", "next": "you", "pr": "acme/web#20", '
+            f'"created": {FIXTURE_NOW - 600}, "updated": {FIXTURE_NOW - 600}, "log": []}}')
+    PR = ('"acme/web#20": {"number": 20, "url": "https://github.com/acme/web/pull/20", "state": "OPEN", "title": "rule name", '
+          '"head": "8d1c2b3a4f5e", "checks": "success", "review": "APPROVED", '
+          '"move": {"kind": "approved", "label": "approved · your go to merge", "needs": true, "human_merge": false}}')
+
+    def approved(self, n=20, auto_merge=False) -> PR:
+        p = awaiting_pr(n, "main", "approved · your go to merge", "approved", True)
+        p.move.athena_merges, p.checks, p.review, p.auto_merge = True, "success", "APPROVED", auto_merge
+        return p
+
+    def test_a_next_you_request_says_what_it_needs_under_its_title(self):
+        a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
+        a.need = "Tell Itay the rule name to use"
+        v = build(Snapshot(asks=[a]), FIXTURE_NOW, "")
+        self.assertEqual(find(v.needs_you, "a1").need, "Tell Itay the rule name to use")
+        row = between(render(v), '<li id="ask-a1"', "</li>")
+        self.assertIn('<p class="need"><span class="need-label">Needed from you:</span> Tell Itay the rule name to use</p>', row)
+        self.assertLess(row.find('class="line"'), row.find('class="need"'), "under the title")
+        self.assertLess(row.find('class="need"'), row.find('class="swap'), "above its status line")
+
+    def test_every_item_in_needs_you_and_ready_has_the_line(self):
+        """One filed before --need: its options say it, or the line says athena never did, so no row is silent."""
+        d = item("a1", "decision", "you", "Pick", "Which cloud?", FIXTURE_NOW - 60)
+        d.options = [Option(id="aws", label="AWS", do="reply"), Option(id="gcp", label="GCP", do="reply")]
+        r = item("a2", "request", "you", "Old", "An old one", FIXTURE_NOW - 60)
+        res = item("a3", "result", "you", "Report", "The report", FIXTURE_NOW - 60)
+        v = build(Snapshot(asks=[d, r, res]), FIXTURE_NOW, "")
+        self.assertEqual(find(v.needs_you, "a1").need, "Your call: AWS or GCP")
+        self.assertEqual(find(v.needs_you, "a2").need, view.NEED_UNSTATED)
+        self.assertEqual(find(v.ready, "a3").need, view.NEED_UNSTATED)
+        html = render(v)
+        for it in v.needs_you + v.ready:
+            self.assertIn('class="need"', between(html, f'<li id="{it.id}"', "</li>"), it.id)
+
+    def test_an_item_on_an_approved_green_pr_carries_auto_merge(self):
+        a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
+        a.pr = "acme/web#20"
+        v = build(Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": self.approved()})), FIXTURE_NOW, "acme")
+        it = find(v.needs_you, "a1")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done")
+        self.assertEqual(it.need, "Approved and green: click Auto-merge or Merge", "the PR's state says what is needed")
+        carried = v.actionable["pr:acme/web#20"]
+        self.assertTrue(carried.allows("auto-merge") and carried.head == "sha20", carried)
+        html = render(v)
+        mine = between(between(html, '<li id="ask-a1"', "</li>"), 'data-option="auto-merge"', ">")
+        theirs = between(between(html, '<li id="pr-acme-web-20"', "</li>"), 'data-option="auto-merge"', ">")
+        self.assertTrue(mine and mine == theirs, f"the same button as the PR's own row: {mine!r} {theirs!r}")
+        self.assertIn('<div class="acts options carried" data-item="pr:acme/web#20">', between(html, '<li id="ask-a1"', "</li>"))
+        # Its own need wins over the PR's.
+        a.need = "Auto-merge it once Itay agrees"
+        self.assertEqual(find(build(Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": self.approved()})),
+                                    FIXTURE_NOW, "acme").needs_you, "a1").need, "Auto-merge it once Itay agrees")
+
+    def test_a_live_workers_pr_with_no_row_of_its_own_still_carries(self):
+        a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
+        a.pr = "acme/web#20"
+        s = Snapshot(asks=[a], hooks={}, workers=[Worker(name="w1", state="live")])
+        s.watch = Watch(ts=FIXTURE_NOW, workers={"w1": WatchWorker(pr=self.approved())})
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done")
+        self.assertTrue(v.actionable["pr:acme/web#20"].allows("auto-merge"))
+
+    def test_sent_auto_merge_leaves_the_item_row_saying_so(self):
+        a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
+        a.pr = "acme/web#20"
+        s = Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": self.approved()}))
+        s.actions = [Action(seq=1, ts=FIXTURE_NOW - 30, item="pr:acme/web#20", option="auto-merge", status="queued")]
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr done", "a queued auto-merge holds Merge too, as on the PR row")
+        self.assertEqual(find(v.needs_you, "a1").sent, "auto-merge sent")
+
+    def test_no_buttons_where_the_pr_is_not_the_humans_move(self):
+        a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
+        a.pr, a.need = "acme/web#20", "Answer Itay"
+        on = self.approved(auto_merge=True)
+        on.move = Move(label="approved · auto-merge on", kind="queued", needs=False, athena_merges=True)
+        v = build(Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": on})), FIXTURE_NOW, "acme")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "done")
+        self.assertIsNone(v.actionable.get("pr:acme/web#20"))
+
+    def test_clicking_it_queues_the_pr_rows_auto_merge_and_the_full_view_shows_both(self):
+        d = self.dir()
+        write(d / state.ASKS, f'{{"next": 2, "items": [{self.ITEM}]}}')
+        write(d / state.WATCH, f'{{"ts": {FIXTURE_NOW}, "workers": {{}}, "prs": {{{self.PR}}}}}')
+        srv, base = self.start(d)
+        code, body = self.get(base + "/item/a1")
+        self.assertEqual(code, 200)
+        top = between(body, "<h1>", "<h2>Where it stands")
+        self.assertIn('<section class="need"><h2>Needed from you</h2><p>Approved and green: click Auto-merge or Merge</p>', top,
+                      "the need tops the full view")
+        self.assertIn('data-item="pr:acme/web#20"', top)
+        self.assertIn('data-option="auto-merge" data-head="8d1c2b3a4f5e"', top)
+        code, out = self.post(srv, base, '{"item": "pr:acme/web#20", "option": "auto-merge", "head": "8d1c2b3a4f5e"}')
+        self.assertEqual(code, 202, out)
+        got = queued(d)
+        self.assertTrue(len(got) == 1 and got[0].item == "pr:acme/web#20" and got[0].option == "auto-merge", got)
+        self.assertIn('"head":"8d1c2b3a4f5e"', (d / state.ACTIONS).read_text(), "bound to the head, as the PR row's answer is")

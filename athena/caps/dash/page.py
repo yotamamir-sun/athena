@@ -363,10 +363,11 @@ class Page:
             acts = (f'<div class="acts" data-session="{e(it.session)}"><button type="button" class="pill" data-show-session '
                     f'aria-label="Show it in Rex"><svg class="pi" aria-hidden="true"><use href="#i-external-link"/></svg>Show</button></div>')
         detail = f'<p class="detail" title="{e(it.detail)}">{e(it.detail)}</p>' if it.detail else ""
+        need = self.need(it.need) + self.actions(it.carried, " carried")
         tickets = f' data-tickets="{e(" ".join(it.tickets))}"' if it.tickets else ""
         return (f'<li id="{e(it.id)}" class="{cls}" data-search="{e(it.search())}"{tickets}>\n'
                 f'<svg class="{icon_cls}" viewBox="-12 -12 24 24" aria-hidden="true"><use href="#i-{e(it.icon)}"/></svg>\n'
-                f'<div class="body">\n{line}\n<div class="{swap}">{meta}{acts}</div>{self.split(it.split)}{detail}\n</div>\n</li>')
+                f'<div class="body">\n{line}\n{need}<div class="{swap}">{meta}{acts}</div>{self.split(it.split)}{detail}\n</div>\n</li>')
 
     def split(self, parts) -> str:
         """An Awaiting review row's status split: each part a check (done), a clock (not yet) or a cross (holds it back)."""
@@ -379,12 +380,18 @@ class Page:
     def pi(name) -> str:
         return f'<svg class="pi" aria-hidden="true"><use href="#i-{e(name)}"/></svg>'
 
-    def actions(self, a) -> str:
-        """A row's pills: they take the place of its label line on hover and focus."""
+    @staticmethod
+    def need(text) -> str:
+        """An item's "Needed from you" line, under its title."""
+        return f'<p class="need"><span class="need-label">Needed from you:</span> {e(text)}</p>' if text else ""
+
+    def actions(self, a, extra="") -> str:
+        """A row's pills: they take the place of its label line on hover and focus. extra " carried": an item's PR's own buttons, which
+        answer for the PR (data-item pr:<key>) and are always shown, under its need line."""
         if a is None or not a.on_row():
             return ""
         options = " options" if a.row_options() or a.for_pr or a.open else ""
-        out = [f'<div class="acts{options}" data-item="{e(a.item)}"{" data-hides" if a.hides else ""}>']
+        out = [f'<div class="acts{options}{extra}" data-item="{e(a.item)}"{" data-hides" if a.hides else ""}>']
         for o in a.row_options():
             out.append(f'<button type="button" class="pill" data-option="{e(o.id)}">{self.pi(o.icon) if o.icon else ""}{e(o.label)}</button>')
         if a.take_rec is not None:
@@ -458,6 +465,8 @@ class Page:
         facts += "</p>"
         out = [f'<span hidden data-title="{e(a.name)} · athena"></span>\n<p class="back"><a href="/">← all items</a></p>\n<article class="view">\n'
                f"<h1>{e(a.name)}</h1>\n{facts}\n"]
+        if fv.need:
+            out.append(f'<section class="need"><h2>Needed from you</h2><p>{e(fv.need)}</p>{self.actions(fv.carried, " carried")}</section>\n')
         if a.words:
             out.append(f'<section><h2>You asked</h2><blockquote class="words">{e(a.words)}</blockquote></section>')
         out.append(f'\n<section><h2>Where it stands</h2><p class="call">{fv.call}</p>{f"<p>{e(a.why)}</p>" if a.why else ""}</section>\n')
