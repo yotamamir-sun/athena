@@ -723,10 +723,10 @@ class Kinds(DashCase):
         self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "open-pr discuss reply", "a second go is offered")
         self.assertEqual(find(v.needs_you, "web").sent, "merge go sent")
         # Past STUCK_AFTER it is offered again.
-        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW + view.STUCK_AFTER, "acme"), "pr-acme-web-20"), "open-pr go discuss reply", "stuck")
+        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW + view.STUCK_AFTER, "acme"), "pr-acme-web-20"), "open-pr go auto-merge discuss reply", "stuck")
         # A Discuss waiting does not hold the buttons back.
         s.actions[0].option, s.actions[0].discuss = "", True
-        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW, "acme"), "pr-acme-web-20"), "open-pr go discuss reply", "discuss queued")
+        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW, "acme"), "pr-acme-web-20"), "open-pr go auto-merge discuss reply", "discuss queued")
 
     def test_a_kind_action_reaches_the_queue(self):
         d = self.copy_fixture()
@@ -780,7 +780,7 @@ class Kinds(DashCase):
         write(d / state.WATCH, f'{{"ts": {FIXTURE_NOW}, "workers": {{}}, "prs": {{{prs}}}}}')
         v = build(state.Store(d).load(), FIXTURE_NOW, "acme")
         for id_, want in {
-            "pr-acme-api-1": "open-pr go discuss reply",  # athena merges on the human's go
+            "pr-acme-api-1": "open-pr go auto-merge discuss reply",  # athena merges on the human's go
             "pr-acme-api-2": "open-pr discuss reply",  # in human_merge_repos: the human merges on GitHub
             "pr-acme-api-3": "open-pr discuss reply",  # a watch.json from before the field: never a Merge
         }.items():
