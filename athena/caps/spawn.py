@@ -26,10 +26,10 @@ class SpawnError(UserError):
 
 
 def label_for(name, title=None, linear=None, branch=None) -> str:
-    """What a session is called in the app: its title with no ticket id, else its branch's words, else its name."""
-    drop = "|".join(re.escape(i) for i in (name, linear) if i)
+    """What a session is called in the app: its title with no ticket id (the ledger's `linear`, never read from the name, which
+    may be a word of the title), else its branch's words, else its name."""
     source = title or (branch.rsplit("/", 1)[-1].replace("-", " ").replace("_", " ") if branch else "")
-    words = [w for w in source.split() if not re.fullmatch(rf"[\[(]?(?:{drop})[\])]?[:·|—–-]?", w, re.I)]
+    words = [w for w in source.split() if not (linear and re.fullmatch(rf"[\[(]?{re.escape(linear)}[\])]?[:·|—–-]?", w, re.I))]
     return (" ".join(words).strip(" :·|—–-") or name)[:48]
 
 

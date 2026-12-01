@@ -341,7 +341,8 @@ The watch (`athena watch --tagged --wake`) is a long-running process, a launchd 
 
 Each line is `wake`, `routine` or `quiet`, decided where it is made. Routine lines go to the watch's log; quiet ones go to
 `logs/watch-suppressed.log` with their reason; a wake repeated within ten minutes is dropped (Slack's lines excepted). A
-capability whose `tick` raises becomes a `watch error` line, not a dead loop.
+capability whose `tick` raises is logged there each round and becomes a `watch error` wake only once it keeps failing (three failures, each
+within five minutes of the last), never a dead loop. Every call to gh or Slack is bounded on the wall clock (docs/watch.md).
 
 **A wake** goes to HQ as one message, `athena watch HH:MM: <line> · <line> · ...`, to HQ's cross-session inbox
 (`kernel/inbox.py`, docs/watch.md): a collapsed line that never touches the input box, read mid-turn too. Only when the

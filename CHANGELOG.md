@@ -1,7 +1,11 @@
 # Changelog
 
-## 1.0.1
+## 1.0.2
 
+- **A hung gh or Slack call no longer stalls the watch.** Each call is bounded on the wall clock (gh 30 s, a Slack call 30 s,
+  a Slack pass 60 s), so a battery sleep can't stretch it; past it the call is killed, one line logged, its item skipped for
+  the round, and the loop goes on. A dropped Slack read (`IncompleteRead`) is retried quietly, and a `watch error` wakes HQ
+  only once it keeps failing. `doctor has not reported` no longer counts the time the Mac slept. See `docs/watch.md`.
 - **Working and Waiting.** In flight splits in two on the dashboard: **Working** holds only what a live worker runs right
   now (working, or working in the background), with its latest one-line status; **Waiting** holds the rest, each row saying
   what it waits on: a teammate's review, the merge queue, "#n merging", a colleague, CI, athena, a decision of yours
@@ -34,6 +38,8 @@
   holds as many chains as it has stacks; `athena stack clear <repo> <pr>` drops just the chain holding that PR. A
   `stack.json` with one chain per repo reads as before. A PR whose registered prerequisite is still open is never in
   Needs you: it shows in In flight, saying "waits on #n".
+
+## 1.0.1
 - **Rex.app.** Rex renamed its app to Rex.app; athena finds it again (falls back to Rex Beta.app).
 - **Retire after a squash merge.** `athena retire <w>` no longer needs `--force` for a worker whose PR was squash-merged:
   when its branch reads as unpushed, retire asks `gh` for the branch's PR, and a PR merged into the default branch at the

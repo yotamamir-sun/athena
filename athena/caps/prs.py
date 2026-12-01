@@ -15,6 +15,7 @@ FIELDS = ("number,url,title,state,isDraft,reviewDecision,headRefOid,mergeable,st
 BOTS = {"github-actions", "github-advanced-security", "copilot", "linear-code"}
 FETCH_EVERY = 120
 RATE_BACKOFF = 900
+GH_TIMEOUT = 30  # one gh call, on the wall clock (world.run); past it the call is killed and its item skipped this round
 _latest = {}
 _fetcher = None
 last_error = None
@@ -24,9 +25,15 @@ class GhError(Exception):
     pass
 
 
-def gh(*args, timeout=30) -> str:
+def gh(*args, timeout=None) -> str:
+    timeout = GH_TIMEOUT if timeout is None else timeout
     try:
         proc = world.run("gh", *args, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        what = " ".join(str(a).split("\n")[0][:40] for a in ("gh", *args[:3]))  # never a GraphQL query whole
+        from athena.caps.watch import suppress
+        suppress(f"{what} timed out after {timeout:g}s: killed, skipped this round")
+        raise GhError(f"{what} timed out after {timeout:g}s")
     except (OSError, subprocess.SubprocessError) as exc:
         raise GhError(str(exc))
     if proc.returncode:

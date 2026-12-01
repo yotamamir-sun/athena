@@ -188,7 +188,7 @@ def run(ctx, fix=True, now=None) -> dict:
     except agents.Unknown:  # true only when HQ is confirmed alive: the clamshell daemon keeps the Mac awake on it
         hq_alive = False
     health = {"ts": time.time(), "ok": not problems, "problems": problems, "checks": results, "actions": actions,
-              "hq_alive": hq_alive}
+              "hq_alive": hq_alive, "slept": slept()}
     try:
         store.write_json(store.path("health.json"), health)
     except OSError as exc:
@@ -196,14 +196,34 @@ def run(ctx, fix=True, now=None) -> dict:
     return health
 
 
+def slept():
+    """Seconds this Mac has slept since it booted, or None where the clocks can't say: CLOCK_MONOTONIC runs on through sleep,
+    CLOCK_UPTIME_RAW stops."""
+    try:
+        return time.clock_gettime(time.CLOCK_MONOTONIC) - time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    except (AttributeError, OSError):
+        return None
+
+
+def awake_age(health, now) -> float:
+    """How long since doctor's last report, less the time the Mac slept since: launchd runs no doctor in a battery sleep, and that
+    is no doctor down. The wall clock's age where either reading is missing, or the Mac rebooted since."""
+    age = now - float(health.get("ts") or 0)
+    then, later = health.get("slept"), slept()
+    if isinstance(then, (int, float)) and isinstance(later, (int, float)) and later >= then:
+        return max(0.0, age - (later - then))
+    return age
+
+
 def tick(ctx, now):
-    """The dead-man check for doctor lives in the other supervised process: the watch raises it, once, until doctor is back."""
+    """The dead-man check for doctor lives in the other supervised process: the watch raises it, once, until doctor is back. Time
+    the Mac slept is left out: a sleep on battery woke HQ every few minutes for a doctor that was only asleep with it."""
     from athena.caps.watch import Line
     health = store.read_json(store.path("health.json"), None)
     if not isinstance(health, dict):
         return []
     told = store.path("run", "doctor-dead.json")
-    age = now - float(health.get("ts") or 0)
+    age = awake_age(health, now)
     if age < DOCTOR_STALE:
         told.unlink(missing_ok=True)
         return []

@@ -225,15 +225,17 @@ class Watch(Case):
 
     def test_a_capability_that_throws_does_not_stop_the_loop(self):
         real = caps.loaded
+        watch._failing.clear()
 
         def tick(ctx, now):
             raise ValueError("no")
         caps.loaded = lambda: [types.SimpleNamespace(__name__="athena.caps.broken", tick=tick)]
         try:
-            _, _, told = watch.step(caps.CTX, {}, 0, watch.Dedupe())
+            told = [watch.step(caps.CTX, {}, 0, watch.Dedupe())[2] for _ in range(watch.FAILS_TOLD)]
         finally:
             caps.loaded = real
-        self.assertTrue(any("watch error broken" in line.text for line in told))
+        self.assertFalse(any("watch error broken" in line.text for line in told[0]), "one miss is only logged")
+        self.assertTrue(any("watch error broken" in line.text for line in told[-1]), "one that keeps failing is told")
 
 
 class Doctor(Case):

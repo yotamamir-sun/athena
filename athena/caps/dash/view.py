@@ -410,9 +410,7 @@ def place_items(v: View, s: Snapshot, now: float):
                 if not row.title:
                     row.title = row.name
                 row.name, row.href, row.item, row.next = it.name, it.href, a.id, a.next
-                row.finds += it.finds
-                if not row.ticket:
-                    row.ticket = row.id[2:].upper() if row.id.startswith("w-") else row.id.upper()
+                row.finds += it.finds  # its ticket stays the ledger's `linear`: a worker's name is not a ticket
                 continue
         if a.kind == "result":
             v.ready.append(it)

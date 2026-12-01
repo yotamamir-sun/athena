@@ -139,3 +139,23 @@ as before, and says why once in `logs/watch-suppressed.log`; a cursor at or past
 send may have moved it) is not trusted either, and rings as before. A message or reply whose text addresses Claude or athena (the word
 `claude` or `athena`, any case, or a mention of the Claude app's user, config `slack_claude_user`) rings whether the human read it or not, as HQ must
 answer it; the text is only matched in memory, and nothing of it is kept or logged.
+
+## When GitHub or Slack hangs
+
+Every call the watch makes to gh or Slack has a bound on the wall clock: 30 s for one `gh` (`prs.GH_TIMEOUT`, through
+`world.run`), 30 s for one Slack call and 60 s for a Slack pass (`slack.CALL_TIMEOUT`, `slack.READ_LIMIT`). Python's own
+timeouts count only time the Mac is awake, so on battery sleep, with dark wakes of a few seconds, a "30 s" call ran on for
+minutes. Past its bound a `gh` is killed, and a Slack call is left on a thread of its own with its
+answer dropped. Each logs one line in `logs/watch-suppressed.log` (`gh pr view 41 timed out after 30s: killed, skipped this
+round`, `slack conversations.history timed out: ...`), the item is skipped for that round, and the loop goes on. A Slack pass that
+times out stops where it is, as at a rate limit: what it read still rings, and a conversation it didn't finish keeps its cursor.
+
+A Slack read that broke off (`IncompleteRead`, a reset, a 5xx) is tried twice more within the pass; then that conversation waits
+for the next pass, or, when it was the pass's first calls, the doorbell backs off as any outage does, logged and not told. Only a read still breaking off three polls running wakes HQ, once: `watch error slack IncompleteRead`; an offline Mac stays
+silent. Any part of the watch that raises is logged each time and told once, at its third failure with
+none more than five minutes after the last; a quiet five minutes starts the count again. A Slack call that times out counts as
+a failed poll too, and backs off the same way, so the doctor's `slack` check goes stale.
+
+`doctor has not reported for <n> min` leaves out the time the Mac slept: doctor writes how long the Mac has slept since boot
+into `health.json` (`slept`), and the watch takes the sleep since then off doctor's age. A doctor down while the Mac is awake
+is still told. Doctor itself calls neither gh nor Slack: its `github` and `slack` checks read what the watch's fetches wrote.

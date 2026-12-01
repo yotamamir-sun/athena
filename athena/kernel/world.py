@@ -8,6 +8,7 @@ card. Neither can name anything real.
 """
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from athena.kernel import lab, store
@@ -68,7 +69,27 @@ def require(what: str):
 
 
 def run(tool: str, *args, timeout=30):
-    return subprocess.run([resolve(tool), *args], capture_output=True, text=True, timeout=timeout)
+    """Bounded on the wall clock. Python's own timeout counts only time the Mac is awake, so a call that straddled a battery sleep
+    ran on for minutes of dark wakes. Past `timeout` the tool is killed and TimeoutExpired raised; it is killed on any other way
+    out too, doctor's own time limit included, as subprocess.run does. It stays in the caller's process group, so a watch that
+    exits takes a hung one with it."""
+    argv = [resolve(tool), *args]
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.time() + timeout
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(timeout=min(1.0, max(0.0, deadline - time.time())))
+                return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if time.time() >= deadline:
+                    raise subprocess.TimeoutExpired(argv, timeout) from None
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        for pipe in (proc.stdout, proc.stderr):
+            pipe.close()
+        raise
 
 
 def start(tool: str, *args):
