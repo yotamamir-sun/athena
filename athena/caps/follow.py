@@ -485,6 +485,7 @@ def fetch(ctx, rows, pr_of, prev, suppress) -> tuple:
     bots, bot_lines = bot_threads(prs, targets, prev.get("bot_threads") or {}, time.time())
     lines += bot_lines
     lines += queue_drops(prs, targets, store.read_dict(_queue_file()), time.time(), suppress)[1]
+    lines += stuck_prs(targets, store.read_dict(_stuck_file()), time.time())[1]
     return {"ts": time.time(), "stacks": stacks, "prs": followed, "review_requests": asking, "mains": mains, "bot_threads": bots}, lines
 
 
@@ -531,6 +532,55 @@ def bot_threads(prs, targets, last, now) -> tuple:
             text = f"{worker} bot threads +{n} #{number}" if worker else f"{key} bot threads +{n}"
             lines.append(Line(text, "wake", worker or "", ",".join(new) or f"remind {review.get('at')}"))
         out[key] = entry
+    return out, lines
+
+
+STUCK_AFTER = 900  # seconds a followed PR with auto-merge on may sit stuck outside the merge queue before it wakes HQ
+
+
+def _stuck_file():
+    return store.path("run", "stuck.json")
+
+
+def stuck_reason(p) -> str:
+    """Why a followed open PR with auto-merge on sits stuck outside the merge queue, or "": its checks fail, it conflicts with its
+    base, the bot merge queue dropped it (prs.with_queue), or nobody approved it and no reviewer is asked. Auto-merge on says the
+    PR is meant to merge by itself, so each of these leaves it waiting on nothing. The board's Stuck column says the same words."""
+    if p.get("state") != "OPEN" or p.get("draft") or p.get("queued") or not p.get("auto_merge"):
+        return ""
+    if p.get("checks") == "failure":
+        return "checks failing"
+    if p.get("mergeable") == "CONFLICTING":
+        return "conflicts"
+    if p.get("dropped"):
+        return "dropped from the queue"
+    if p.get("review") != "APPROVED" and not p.get("requested"):
+        return "not approved, no reviewer"
+    return ""
+
+
+def stuck_prs(targets, last, now) -> tuple:
+    """Followed open PRs with auto-merge on, out of the merge queue and stuck (stuck_reason) for STUCK_AFTER on one head: ({key:
+    entry}, lines). Each wakes HQ once per head and reason with `<w> stuck #<n>: <why>`, or `<owner/repo>#<n> stuck #<n>: <why>`
+    with no live worker, for HQ to route to the PR's worker. A new head starts the clock again; a PR no longer stuck is forgotten.
+    Kept in run/stuck.json."""
+    from athena.caps.watch import Line
+    out, lines = {}, []
+    for key, p, worker, _ in targets:
+        why = stuck_reason(p)
+        if not why:
+            continue
+        head = str(p.get("head") or "")
+        before = last.get(key) if isinstance(last.get(key), dict) else {}
+        entry = dict(before) if before.get("head") == head else {"head": head, "since": now, "told": []}
+        told = [w for w in entry.get("told") or [] if isinstance(w, str)]
+        if why not in told and now - float(entry.get("since") or now) >= STUCK_AFTER:
+            number = key.rpartition("#")[2]
+            lines.append(Line(f"{worker or key} stuck #{number}: {why}", "wake", worker or "", f"{head} {why}"))
+            told.append(why)
+        entry["told"] = told
+        out[key] = entry
+    store.write_json(_stuck_file(), out)
     return out, lines
 
 

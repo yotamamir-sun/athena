@@ -241,6 +241,13 @@ class Page:
             out += f' <span class="checks {e(p.checks)}">checks {e(CHECKS[p.checks])}</span>'
         if p.state == "draft" and p.review:
             out += f" <span>{e(p.review)}</span>"
+        if p.state in ("open", "draft"):  # GitHub's autoMergeRequest: whether anything will merge it once it can
+            out += (' <span class="automerge on">auto-merge on</span>' if p.auto_merge else
+                    ' <span class="automerge off">auto-merge off</span>')
+        if p.queued:
+            out += ' <span class="queue-state in">in merge queue</span>'
+        elif p.stuck:
+            out += f' <span class="queue-state stuck">stuck: {e(p.stuck)}</span>'
         return out + (self.split(p.split) if split else "") + "</li>"
 
     def item_page(self, fv, scheme, token, boot) -> str:

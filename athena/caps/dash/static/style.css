@@ -318,6 +318,14 @@ main.full { display: block; max-width: 920px; }
 .ticket-prs .state.open { color: var(--ink); border-color: var(--muted); }
 .ticket-prs .state.merged { color: var(--bg); background: var(--ink); border-color: var(--ink); }
 .ticket-prs :is(.state.closed, .state.none, .state.unknown) { border-style: dashed; }
+/* Whether GitHub will merge it once it can (autoMergeRequest), and where it stands with the merge queue: in it, or stuck and why. */
+.ticket-prs .automerge { display: inline-block; padding: 0 6px; border-radius: 9px; font-size: 12px; line-height: 17px; border: 1px solid var(--rule); }
+.ticket-prs .automerge.on { color: var(--ink); border-color: var(--ink); }
+.ticket-prs .automerge.off { border-style: dashed; }
+.ticket-prs .queue-state { display: inline-block; font-size: 12px; font-weight: 600; }
+.ticket-prs .queue-state.in { color: var(--ink); }
+.ticket-prs .queue-state.stuck { color: var(--thread); }
+.stage[data-stage=stuck] h3 { color: var(--thread); }
 .worker { color: var(--ink); }
 /* Each ticket's own pills (Show its worker, Linear, Discuss, Reply) are always shown, under its PRs. */
 .acts.ticket-acts { clip-path: none; margin-top: 8px; }
@@ -327,8 +335,8 @@ h2 .view-toggle { margin-left: auto; display: flex; gap: 4px; font: 500 13px "In
 .view-toggle a:hover { color: var(--ink); border-color: var(--muted); }
 .view-toggle a[aria-current] { color: var(--bg); background: var(--ink); border-color: var(--ink); }
 /* The board: a column per stage, left to right, each scrolling sideways on a narrow window rather than wrapping. */
-main.tickets:has(.on-board) { max-width: 1480px; }
-.board { display: grid; grid-template-columns: repeat(5, minmax(230px, 1fr)); gap: 18px; overflow-x: auto; padding: 16px 0 4px; }
+main.tickets:has(.on-board) { max-width: 1880px; }
+.board { display: grid; grid-template-columns: repeat(8, minmax(196px, 1fr)); gap: 14px; overflow-x: auto; padding: 16px 0 4px; }
 .stage { min-width: 0; padding: 0 12px 8px; border-radius: 8px; background: var(--wash); }
 .stage h3 { margin: 0; padding: 10px 0 8px; display: flex; align-items: baseline; gap: 8px; border-bottom: 1px solid var(--rule);
   font: 600 13px "Instrument Sans", system-ui, sans-serif; letter-spacing: .04em; text-transform: uppercase; }

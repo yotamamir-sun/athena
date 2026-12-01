@@ -1367,6 +1367,20 @@ class NeededFromYou(DashCase):
         self.assertEqual(find(build(Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#20": self.approved()})),
                                     FIXTURE_NOW, "acme").needs_you, "a1").need, "Auto-merge it once Itay agrees")
 
+    def test_your_go_rows_offer_auto_merge_beside_merge(self):
+        """sun-security/platform#12062: approved and green, auto-merge off, athena merges (not a human_merge repo), and its row offered
+        Merge but no Auto-merge, the one way into the merge queue there. Both "approved · your go to merge" and "your go to merge" (no
+        review required) offer both, and neither offers Auto-merge once GitHub shows it on."""
+        for label, kind in (("approved · your go to merge", "approved"), ("your go to merge", "mergeable")):
+            p = awaiting_pr(20, "main", label, kind, True)
+            p.move.athena_merges, p.checks, p.review = True, "success", "APPROVED" if kind == "approved" else ""
+            v = build(snapshot_of(p), FIXTURE_NOW, "acme")
+            self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "open-pr go auto-merge discuss reply", label)
+            self.assertTrue(v.actionable["pr:acme/web#20"].allows("auto-merge"), label)
+            p.auto_merge = True
+            v = build(snapshot_of(p), FIXTURE_NOW, "acme")
+            self.assertNotIn("auto-merge", self.row_pills(v, "pr-acme-web-20"), f"{label}: GitHub shows it on already")
+
     def test_a_live_workers_pr_with_no_row_of_its_own_still_carries(self):
         a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
         a.pr = "acme/web#20"

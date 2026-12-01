@@ -141,7 +141,7 @@ class View(Case):
         self.assertIn('api#77</a> <span class="state merged">merged</span>', two)
         self.assertIn('api#80</a> <span class="state open">open</span>', two)
         self.assertIn('<li class="bad">', two, "its open PR's failing checks hold it back")
-        self.assertIn("in review, held back", two)
+        self.assertIn("stuck: checks failing", two, "its open PR fails its checks and no worker has it: stuck, and why")
         self.assertIn("1 open item", two)
 
         branch = row_of(html, "t-abc-203")  # a branch, no PR
@@ -283,12 +283,14 @@ class Board(Case):
         _, idx = index(s)
         html = page.Page(NOW).tickets_main(idx)
         self.assertEqual(re.findall(r'<section class="stage" data-stage="([a-z]+)"', html),
-                         ["filed", "progress", "review", "approved", "merged"], "left to right")
+                         ["filed", "progress", "review", "stuck", "approved", "automerge", "queued", "merged"], "left to right")
         self.assertEqual(re.findall(r'<h3 id="h-stage-[a-z]+">([^<]+) <span', html),
-                         ["Filed", "In progress", "In review", "Approved / queued", "Merged"])
+                         ["Filed", "In progress", "In review", "Stuck", "Approved · your go", "Auto-merge on", "In merge queue", "Merged"])
         cols = {k: re.findall(r'<li id="t-([a-z0-9-]+)"', column_of(html, k)) for k, _ in tickets.STAGES}
-        self.assertEqual(cols, {"filed": ["abc-206"], "progress": ["abc-203"], "review": ["abc-202", "abc-204", "abc-205"],
-                                "approved": ["abc-201"], "merged": ["abc-207"]})
+        self.assertEqual(cols, {"filed": ["abc-206"], "progress": ["abc-203"], "review": ["abc-201", "abc-205"],
+                                "stuck": ["abc-202", "abc-204"], "approved": [], "automerge": [], "queued": [], "merged": ["abc-207"]},
+                         "ABC-201 has auto-merge on but no approval: in review, never queued; ABC-202's open PR fails its checks, "
+                         "ABC-204's has neither an approval nor a reviewer")
         self.assertEqual(sum(len(c) for c in cols.values()), len(idx.shown), "every ticket in exactly one column")
 
         for t in idx.shown:
@@ -358,9 +360,14 @@ class Stages(Case):
         self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, review="CHANGES_REQUESTED")})), "review")
 
     def test_approved_or_queued(self):
-        for kw, word in (({"review": "APPROVED"}, "approved"), ({"auto_merge": True}, "auto-merge on"), ({"queued": True}, "in merge queue"),
-                         ({"move": state.Move(kind="approved", label="approved", needs=True)}, "approved")):
-            self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, **kw)})), "approved", kw)
+        for kw, col, word in (
+                ({"review": "APPROVED"}, "approved", "approved · your go to merge"),
+                ({"move": state.Move(kind="approved", label="approved · your go to merge", needs=True)}, "approved",
+                 "approved · your go to merge"),
+                ({"review": "APPROVED", "auto_merge": True}, "automerge", "approved · auto-merge on, not queued yet"),
+                ({"queued": True}, "queued", "in merge queue"),
+                ({"review": "APPROVED", "auto_merge": True, "queued": True}, "queued", "in merge queue")):
+            self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, **kw)})), col, kw)
             _, idx = index(Snapshot(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, **kw)})))
             self.assertEqual(idx.tickets["PLT-1"].state, word, "its label says why it is in the column")
 
@@ -374,11 +381,12 @@ class Stages(Case):
 
     def test_two_prs_one_merged_one_open_by_the_open_one(self):
         merged = PR(number=1, url="https://github.com/acme/web/pull/1", title="PLT-1: first", state="MERGED")
-        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2)})), "review")
-        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2, auto_merge=True)})),
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2, requested=["alex"])})),
+                         "review")
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2, review="APPROVED")})),
                          "approved")
         _, idx = fixture()
-        self.assertEqual(idx.tickets["ABC-202"].stage, "review", "the fixture's api#77 merged, api#80 open")
+        self.assertEqual(idx.tickets["ABC-202"].stage, "stuck", "the fixture's api#77 merged, api#80 open and failing its checks")
 
     def test_two_open_prs_the_least_far_along(self):
         self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, review="APPROVED"),
