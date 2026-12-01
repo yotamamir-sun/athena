@@ -35,6 +35,7 @@ HOLDS = {"go", "post-open-prs"}  # one at a time: while one is queued, no other 
 # An item in Needs you or Ready for you says what it needs from the human ("Needed from you: ..."): its own need, else its PR's
 # state, else a decision's options. One filed before `--need` with none of these says so (`athena item check-needs` lists them).
 NEED_UNSTATED = "not stated: athena never said what this needs from you. Ask it in HQ, or mark it Done if nothing is left"
+UNSENT = "not sent for review"  # caps/prs.py UNSENT: where #open-prs is set, a PR with a reviewer requested or a post, not both
 PR_NEED = {"unrequested": "Ready to send", "failing": "Checks failing", "approved": "Approved and green", "mergeable": "Ready to merge",
            "changes": "Changes requested", "awaiting": "Waiting on review"}
 # A finished --no-pr worker's row: Done queues this answer for its worker, and HQ retires it (`athena ask queue`).
@@ -462,7 +463,7 @@ def place_items(v: View, s: Snapshot, now: float):
                 row.finds += it.finds  # its ticket stays the ledger's `linear`: a worker's name is not a ticket
                 continue
         if a.kind == "result" or a.next == "you":
-            carry(it, a, prs, pr_rows, held, v.open_prs)
+            carry(it, a, prs, pr_rows, held, v)
         if a.kind == "result":
             v.ready.append(it)
         elif a.next == "you":
@@ -484,29 +485,32 @@ def pr_index(s: Snapshot) -> dict:
     return out
 
 
-def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, held: set, open_prs: bool):
+def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, held: set, v: View):
     """An item tied to a PR carries the buttons that PR's own row has (or would have, were it the human's move and shown), never its
     Dismiss, Discuss or Reply: the item has its own. Its need line is its own need, else what the PR's state asks, else a decision's
-    options, else that athena never said. A decision's options are its answer: it carries nothing. A PR with no row of its own (a
-    live worker's) carries what its row would have, when its move is the human's; one whose row the view holds back, nothing."""
+    options, else that athena never said. A decision carries them beside its own options, so the human can send or merge the PR
+    without going through Take rec. A PR with no row of its own (a live worker's) carries what its row would have, when its move is
+    the human's; one whose row the view holds back, nothing."""
     key = a.pr.lower() if a.pr else ""
     p = prs.get(key)
-    if key and a.kind != "decision":
+    if key:
         found = pr_rows.get(PILL_ITEM + key)
         if found is not None:
             c = replace(found.actions)
             p = found.raw_pr if found.raw_pr is not None and found.raw_pr.move is not None else p
         elif p is not None and p.move.needs and key not in held:
-            c = pr_actions(Item(raw_pr=p), p.move, open_prs)
+            c = pr_actions(Item(raw_pr=p), p.move, v.open_prs, v.posted)
         else:
             c = None
         if c is not None:
             c.dismiss = c.discuss = c.reply = False
             if c.on_row():
                 it.carried = c
-    it.need = a.need or (pr_need(p.move, it.carried) if it.carried is not None and p is not None else "")
+    pr_line = pr_need(p.move, it.carried) if it.carried is not None and p is not None else ""
+    it.need = a.need
     if not it.need and a.kind == "decision" and a.options:
-        it.need = "Your call: " + either([o.label for o in a.options])
+        it.need = "Your call: " + either([o.label for o in a.options])  # its own call first; its PR's buttons beside
+    it.need = it.need or pr_line
     if not it.need and a.kind == "result" and a.next != "you":
         it.need = "read it, then mark it Done"  # a result is for the human to read, whoever moves next
     it.need = it.need or NEED_UNSTATED
@@ -579,17 +583,25 @@ def place_move(v: View, it: Item, m):
         if m.kind in ("failing", "pending"):
             it.pr.checks = ""
     key = pr_key(it.raw_pr.url) if it.raw_pr is not None else ""
-    posted = v.posted or {}
-    if key and m.kind == "unrequested" and key in posted and it.raw_pr.reviewed_at <= posted[key]:
-        it.label, it.posted = "posted in #open-prs", True
+    if v.open_prs and key and m.kind in ("awaiting", "unrequested"):
+        # Where #open-prs is set, a PR waits on a teammate only once it was fully sent: reviewers requested AND posted. Until then it
+        # is the human's move, whatever half HQ or anyone did; the page reads open-prs-posted.json itself, so a post shows at once.
+        if sent(v, it.raw_pr):
+            if m.kind != "awaiting":  # sent since the watch last looked: the page reads the post itself
+                it.label = "awaiting review · " + ", ".join(it.raw_pr.requested)
+            v.awaiting_rows.append(it)
+            return
+        m = replace(m, label=UNSENT, kind="unrequested", needs=True)
+        it.label, it.badge, it.icon = m.label, True, "done"
+        it.raw_pr = replace(it.raw_pr, move=m)  # an item with --pr reads its need line from this row's move
     if m.kind == "awaiting" and m.label == "posted in #open-prs":
-        it.posted = True  # athena's prs.move says so itself
-    if (m.kind == "awaiting" or it.posted) and key:
+        it.posted = True  # athena's prs.move says so itself, where no channel is set
+    if m.kind == "awaiting" and key:
         v.awaiting_rows.append(it)
         return
     if m.needs:
         if key:
-            it.actions = pr_actions(it, m, v.open_prs)
+            it.actions = pr_actions(it, m, v.open_prs, v.posted)
         v.needs_you.append(it)
     else:
         v.in_progress.append(it)
@@ -600,12 +612,21 @@ def can_auto_merge(p, m) -> bool:
     return m is not None and m.athena_merges and not p.auto_merge and p.head != ""
 
 
-def pr_actions(it: Item, m, open_prs: bool) -> Actions:
+def sent(v: View, p) -> bool:
+    """Whether a PR was fully sent for review where #open-prs is set: a reviewer requested and the PR in open-prs-posted.json."""
+    return bool(p.requested) and pr_key(p.url) in (v.posted or {})
+
+
+def pr_actions(it: Item, m, open_prs: bool, posted=None) -> Actions:
     """A Needs you PR row's buttons, by why it needs the human."""
     key = pr_key(it.raw_pr.url)
     a = Actions(item=PILL_ITEM + key, discuss=True, for_pr=True)
     if m.kind == "unrequested":  # the human sends it: Review + post, Auto-merge, or both, in either order
-        a.review_post, a.request_review = open_prs, not open_prs  # it promises a post only where there is a channel to post in
+        # Only the half still missing: Review + post until it is posted (HQ requests reviewers only if none are), Request reviewers
+        # once it is posted with none requested. It promises a post only where there is a channel to post in.
+        done_post = open_prs and key in (posted or {})
+        a.review_post = open_prs and not done_post
+        a.request_review = not open_prs or done_post and not it.raw_pr.requested
         a.auto_merge, a.head = can_auto_merge(it.raw_pr, m), it.raw_pr.head
     elif m.kind == "failing":
         a.recheck = True
@@ -978,7 +999,7 @@ def split_flight(v: View, s: Snapshot, states: Dict[str, str], now: float):
         if any(states.get(w) == "working" for w in workers):
             v.working.append(it)
             continue
-        it.reason, it.nudge = wait_reason(it, workers, states, snoozed, prs, now)
+        it.reason, it.nudge = wait_reason(it, workers, states, snoozed, prs, now, v)
         if it.label == "working" and it.id[2:] in states:  # its PR's move says so until it reports: the worker's own state does
             it.label = state_label(states[it.id[2:]], None)
         v.waiting.append(it)
@@ -990,7 +1011,7 @@ def row_workers(it: Item) -> List[str]:
     return own + [w for w in it.workers if w not in own]
 
 
-def wait_reason(it: Item, workers, states, snoozed, prs, now: float):
+def wait_reason(it: Item, workers, states, snoozed, prs, now: float, v: View):
     """(what a Waiting row waits on, whether HQ owes a worker a nudge), from what athena knows, first match first: a decision of the
     human's it is tied to and they snoozed, its registered prerequisite, its PR, its item's next, its worker's state."""
     key = pr_key(it.raw_pr.url) if it.raw_pr is not None else pr_key(it.pr.url) if it.pr is not None else ""
@@ -1008,8 +1029,8 @@ def wait_reason(it: Item, workers, states, snoozed, prs, now: float):
             return "the merge queue", False
         if kind == "pending" or p.checks == "pending":
             return "CI", False
-        if kind == "awaiting" or p.requested and not p.draft and not approved:
-            return "a teammate's review", False
+        if (kind == "awaiting" or p.requested and not p.draft and not approved) and (not v.open_prs or sent(v, p)):
+            return "a teammate's review", False  # where #open-prs is set, only once it was fully sent
         if kind == "reviewing":
             return "athena", False
     if it.next in WAITS_ON_NEXT:

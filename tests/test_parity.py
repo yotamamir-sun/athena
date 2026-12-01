@@ -14,7 +14,7 @@ from unittest import mock
 from harness import Case, ROOT, spawn_record, store
 
 from athena.caps import hq, items
-from athena.kernel import agents, caps, inbox, ledger
+from athena.kernel import agents, caps, config, inbox, ledger
 
 ATHENA_WORKER_RULES = [
     "## Before DONE", "**Self-review.**", "Wait for the PR's required checks to finish",
@@ -637,7 +637,8 @@ class DashButtons(Case):
                          "reviewDecision": review, "statusCheckRollup": [{"conclusion": checks}] if checks else [],
                          "reviewRequests": [{"login": r} for r in requested], "headRefName": "t/w", **extra})
         from athena.kernel import ledger
-        pr["move"] = prs.move(pr, True, repo == "kept", ledger.get(name).get("review"), True)
+        pr["move"] = prs.move(pr, True, repo == "kept", ledger.get(name).get("review"), True, None, prs.posted().get("o/r#41"),
+                              bool(config.get("open_prs_channel")))
         store.write_json(store.path("watch.json"), {"ts": time.time(), "workers": {name: {"state": "done", "pr": {**pr, "fetched": time.time()}}}})
         return pr
 
@@ -745,11 +746,11 @@ class DashButtons(Case):
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 202)
 
     def test_once_posted_auto_merge_stays_and_review_post_goes(self):
-        """HQ did Review + post: the PR is in open-prs-posted.json, or a reviewer is requested, so it awaits a teammate's review on the
-        Awaiting review row. Its row there keeps Auto-merge (with the head) and offers no Review + post."""
-        self.worker_with_pr(review="REVIEW_REQUIRED")
+        """HQ did Review + post: a reviewer is requested AND the PR is in open-prs-posted.json, so it awaits a teammate's review on
+        the Awaiting review row. Its row there keeps Auto-merge (with the head) and offers no Review + post."""
         store.write_json(store.path("open-prs-posted.json"), {"o/r#41": f"{time.time():.6f}"})
-        self.assertEqual(self.row_buttons(), "recheck auto-merge dismiss", "posted in #open-prs")
+        self.worker_with_pr(review="REVIEW_REQUIRED", requested=["acme/web-team"])
+        self.assertEqual(self.row_buttons(), "recheck auto-merge dismiss", "reviewers requested and posted in #open-prs")
         self.assertIn('data-option="auto-merge" data-head="abcdef1234567" aria-label="Auto-merge"',
                       self.main_html().partition('<section class="group awaiting"')[2].partition("</section>")[0])
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 202)
@@ -759,17 +760,24 @@ class DashButtons(Case):
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "recheck"})[0], 202, "and its Re-check is still taken")
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422, "already posted")
 
-    def test_with_a_reviewer_requested_review_post_goes(self):
+    def test_with_a_reviewer_requested_but_not_posted_review_post_stays(self):
+        """platform#11860: a reviewer requested (by HQ, wrongly) but not posted in #open-prs is not sent: the human's move, with
+        Review + post (HQ does only the post half) and Auto-merge, never under Awaiting review."""
         self.worker_with_pr(review="REVIEW_REQUIRED", requested=["acme/web-team"])
-        self.assertEqual(self.row_buttons(), "recheck auto-merge dismiss")
-        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 422)
+        self.assertEqual(self.row_buttons(), "review-post auto-merge")
+        self.assertNotIn('<section class="group awaiting"', self.main_html())
+        self.assertEqual(self.post({"item": "pr:o/r#41", "option": "review-post"})[0], 202)
 
     def test_once_auto_merge_is_on_review_post_stays_and_auto_merge_goes(self):
         self.worker_with_pr(review="REVIEW_REQUIRED", autoMergeRequest={"enabledAt": "2026-11-30T10:00:00Z"})
         self.assertEqual(self.row_buttons(), "review-post", "auto-merge on: no Auto-merge")
         self.assertEqual(self.post({"item": "pr:o/r#41", "option": "auto-merge", "head": "abcdef1234567"})[0], 422)
-        # Posted too: both sends done, so it awaits review with neither button.
+        # Posted too, with no reviewer requested: still not sent, so only the missing half, Request reviewers.
         store.write_json(store.path("open-prs-posted.json"), {"o/r#41": f"{time.time():.6f}"})
+        self.assertEqual(self.row_buttons(), "request-review")
+        # A reviewer requested as well: both sends done, so it awaits review with neither button.
+        self.worker_with_pr(name="w2", review="REVIEW_REQUIRED", requested=["acme/web-team"],
+                            autoMergeRequest={"enabledAt": "2026-11-30T10:00:00Z"})
         self.assertEqual(self.row_buttons(), "recheck dismiss")
 
     def test_approved_with_auto_merge_off_offers_it_beside_merge(self):
@@ -850,6 +858,7 @@ class DashButtons(Case):
         self.assertEqual(self.entry()["option"]["label"], "Re-check and fix")
 
     def test_recheck_on_an_awaiting_review_row(self):
+        store.write_json(store.path("open-prs-posted.json"), {"o/r#41": f"{time.time():.6f}"})
         self.worker_with_pr(review="REVIEW_REQUIRED", requested=["sam"], autoMergeRequest={"enabledAt": "2026-11-30T10:00:00Z"},
                             latestReviews=[{"author": {"login": "kim"}, "state": "APPROVED"}], createdAt="2026-11-28T10:00:00Z")
         page = self.main_html()

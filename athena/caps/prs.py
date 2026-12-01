@@ -231,11 +231,16 @@ WHO = {"working": "worker", "draft": "worker", "failing": "ci", "pending": "ci",
        "awaiting": "teammate", "unrequested": "you", "approved": "you", "mergeable": "you", "merged": "nobody", "closed": "nobody"}
 
 
-def move(p: dict, live: bool, human_merge: bool, review=None, reported=False, ci=None, posted=None) -> dict:
+UNSENT = "not sent for review"
+
+
+def move(p: dict, live: bool, human_merge: bool, review=None, reported=False, ci=None, posted=None, channel=False) -> dict:
     """Whose move a PR waits on, as the old athena's pr.move says it: {label, kind, needs, human_merge}, with who, what and section
     for this dashboard. A merge is the human's only once checks are green (or the repo runs no CI, `ci` False), and a live worker's PR
-    only once it reported DONE and HQ's review passed at its head. `posted`: when it was posted in #open-prs; a PR with no reviewer
-    requested waits on a teammate from there, until one reviews it after the post."""
+    only once it reported DONE and HQ's review passed at its head. `posted`: when it was posted in #open-prs. `channel`: config
+    open_prs_channel is set, so a PR is sent for review only once it has a reviewer requested AND was posted there: until then it is
+    the human's move, `not sent for review`, whatever half is done. Without a channel, a requested reviewer alone sends it, and a PR
+    with none requested waits on a teammate from its post, until one reviews it after the post."""
     def out(label, kind, needs):
         section = "you" if needs else SECTION.get(kind, "flight") if kind in ("awaiting",) else "flight"
         if kind in ("merged", "closed"):
@@ -288,12 +293,16 @@ def move(p: dict, live: bool, human_merge: bool, review=None, reported=False, ci
             return starting()
         return gate() or out("approved · yours to merge" if human_merge else "approved · your go to merge", "approved", True)
     if requested:
+        if channel and posted is None:  # reviewers requested (by hand, or wrongly by HQ) but not posted: not sent
+            return gate() or out(UNSENT, "unrequested", True)
         shown = ", ".join(requested[:3]) + (f" +{len(requested) - 3}" if len(requested) > 3 else "")
         return out("awaiting review · " + shown, "awaiting", False)
     if p.get("review") == "REVIEW_REQUIRED":
         held = gate()
         if held:
             return held
+        if channel:  # posted or not, no reviewer requested: not sent
+            return out(UNSENT, "unrequested", True)
         try:
             counts = posted is not None and _posted_counts(posted, p.get("teammate_reviewed_at"))
         except ValueError:
@@ -498,7 +507,7 @@ def move_of(p, live, repo, review=None, reported=False) -> dict:
     human = config.listed("human_merge_repos", repo) or bool(slug and config.listed("human_merge_repos", slug))
     ci = has_ci(slug) if p.get("checks") == "none" and slug and p.get("state") == "OPEN" else None
     key = f"{slug}#{p.get('number')}".lower() if slug else ""
-    return move(p, live, human, review, reported, ci, posted().get(key))
+    return move(p, live, human, review, reported, ci, posted().get(key), bool(config.get("open_prs_channel")))
 
 
 def fetch_due(now) -> bool:
