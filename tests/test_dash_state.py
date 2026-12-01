@@ -838,17 +838,19 @@ class DashAwaiting(DashCase):
         self.assertIn('data-short datetime=', html, "the row has its age")
         self.assertNotIn('class="checks', html, "checks say it once, in the split")
 
-        # The other way round: nobody asked, not posted, no auto-merge, queued, no approvals, checks green or failing.
+        # The other way round: nobody asked, not posted, no auto-merge, queued, no approvals, checks green or failing. Where #open-prs
+        # is set such a PR is never under Awaiting review (not sent for review), so its parts are read from the split itself.
         p.requested, p.auto_merge, p.queued, p.reviews, p.checks = [], False, True, {}, "failure"
         p.created = FIXTURE_NOW - 3 * 86400
         s.posted = {}
-        it = build(s, FIXTURE_NOW, "acme").awaiting[0]
-        self.assertEqual([(x.state, x.text) for x in it.split], [
+        self.assertEqual(build(s, FIXTURE_NOW, "acme").awaiting, [], "not sent: Needs you")
+        self.assertEqual([(x.state, x.text) for x in view.status_split(p, "acme/web#5", {})], [
             ("wait", "no reviewer requested"), ("wait", "not posted in #open-prs"), ("wait", "auto-merge off"), ("ok", "in merge queue"),
             ("wait", "no approvals"), ("bad", "checks failing")])
+        s.open_prs_channel = ""  # no channel: posting is no part of it
+        it = build(s, FIXTURE_NOW, "acme").awaiting[0]
         self.assertEqual(it.when, FIXTURE_NOW - 3 * 86400, "else its age is the PR's")
         p.checks = "success"
-        s.open_prs_channel = ""  # no channel: posting is no part of it
         it = build(s, FIXTURE_NOW, "acme").awaiting[0]
         self.assertEqual([(x.state, x.text) for x in it.split][-1], ("ok", "checks green"))
         self.assertNotIn("posted", " ".join(x.text for x in it.split))
