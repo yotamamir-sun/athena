@@ -37,6 +37,11 @@ def _parsed(command, argv):
     return parser.parse_args(argv[1:])
 
 
+def _hook_words(words):
+    import types  # not argparse: a hook loads only what it needs (tests/test_kernel.py)
+    return types.SimpleNamespace(words=list(words))
+
+
 def main(argv=None) -> int:
     if os.environ.get("ATHENA_CANARY"):
         from athena.kernel import canary
@@ -64,7 +69,8 @@ def main(argv=None) -> int:
     if command is None:
         print(f"athena: no command {argv[0]!r}, or its capability is off in config. {USAGE}", file=sys.stderr)
         return 2
-    args = None if hook else _parsed(command, argv)
+    # A hook is never parsed, so a word it doesn't know can't exit 2 and block a tool: it gets the words after `hook` as they are.
+    args = _hook_words(argv[1:]) if hook else _parsed(command, argv)
     try:
         return command.run(args) or 0
     except lab.Refused as exc:

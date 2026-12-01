@@ -59,7 +59,8 @@ athena spawn --agent pi --repo <path> --branch <branch> --name <name> --brief <f
   `session_start` is SessionStart, `before_agent_start` is UserPromptSubmit, `agent_before_settle` is Stop,
   `session_shutdown` is SessionEnd, and a bash `tool_call` is PreToolUse. The gate's `block` at a Stop becomes one more
   turn carrying the gate's reason, so a Pi turn can't end without a report filed during it, as a Claude's can't. A run
-  that ends with no Stop (aborted with Escape) sends an idle Notification. `rules.py` blocks the same git commands.
+  that ends with no Stop (aborted with Escape) sends an idle Notification. `rules.py` blocks the same git commands. The heavy
+  guard (below) is not there: it is a Claude settings hook, so a Pi worker isn't held to `athena heavy`.
 - **State.** Pi reports its own working, idle, done and blocked state to Rex (OSC 7501), which `agents.state` reads as
   it reads Claude's; a failed run (`error`) reads as idle. Pi sets its process title to `pi`, which hides its
   `--name`, so the extension writes `run/<name>.pi.json` with its pid, and a Pi counts as its worker's only under that
@@ -90,6 +91,34 @@ athena report --status DONE|DONE_WITH_CONCERNS|IN_PROGRESS|BLOCKED|NEEDS_CONTEXT
 - **Output:** one line, `report filed: <STATUS> @ <head>, pr <url|none>, verify <...>`, which is what a goal evaluator reading the transcript sees.
 
 **Typed lines still work.** A worker started before this command can still end its message with `ATHENA-REPORT {...}`. When nothing was filed this turn, the gate parses that line as it always has and writes it to the same `report` field. When both are there, the filed report wins. A worker whose settings, written at its spawn, have no permission rule for `athena report` would stop at a prompt running it, so when the gate sends its turn back it also shows that worker the typed line.
+
+## `athena heavy -- <cmd>` and the heavy guard
+
+`athena heavy [--wait SECONDS] -- <cmd>` runs a compile, generate or test command in the one heavy slot that all sessions share,
+and only while the Mac has room. A full-dashboard `vitest run` (12.6 GB) froze the Mac, so every Claude worker also has a
+**heavy guard**: a PreToolUse hook on Bash, `athena hook heavy` (`athena/caps/heavy.py`), that refuses two kinds of command.
+
+- **Heavy work outside the slot.** It refuses vitest, jest, tsc, gqlgen (`go tool gqlgen`, `go run ...gqlgen`),
+  `go build|test|vet|install`, a `build`, `test` or `typecheck` script run by pnpm, npm or yarn (with or without `run`),
+  `turbo run` and `next build`, unless they run through `athena heavy --`.
+- **Whole-suite runs, even through `athena heavy`.** It refuses `vitest` or `vitest run` with no test paths, jest with none,
+  any `/...` Go pattern (`go test ./...`), a `test` script with no test paths (`--filter` or `--dir` alone still runs a whole
+  package), and `pnpm -r` with no `--filter`. CI runs the full suite.
+
+The refusal names the `athena heavy -- <cmd>` form to use and says to scope the run to the files or packages you touched,
+such as `athena heavy -- go test ./internal/foo` or `athena heavy -- pnpm --dir <app> exec vitest run features/a`. When the
+command starts with `NAME=value`, the suggested form adds `env`, because `athena heavy` runs no shell.
+
+The guard reads each command on the line the way `rules.py` does: after `;`, `&&`, `|` or a newline, in a subshell, under
+`bash -c` or `eval`, and past `cd x &&`, `NAME=value`, `env`, `timeout`, `xargs` and `nice`. Quoted words and heredoc
+bodies are not commands, so `grep -r vitest .`, `git commit -m "go test ./..."` and `cat package.json` pass. Like the
+rules, it guards against mistakes, not against a script that runs a build inside it.
+
+- **Who has it.** `athena spawn` writes the guard into each Claude worker's settings file. `athena relaunch` and revive add
+  it to an older worker's settings before starting it again, so a worker spawned before the guard has it once it is
+  relaunched. HQ's settings never have it.
+- **Pi workers don't have it.** Pi reads no Claude settings file. Its extension sends `athena hook` the git rules'
+  PreToolUse, not the guard's, so a Pi worker follows the `athena heavy` rule from its brief alone.
 
 ## `athena brief check <brief> [--goal "<condition>"]`
 

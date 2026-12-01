@@ -172,6 +172,11 @@ def _relaunch(ctx, handled, outcome, now) -> list:
     except (OSError, script.NotLaunch) as exc:
         _move(outcome, State.FAILED, f"launch script not made: {exc}", now)
         return []
+    if outcome.kind is Kind.WORKER and (heavy := caps.get("heavy")):  # an older worker comes back with the heavy guard
+        try:
+            heavy.guard_settings(outcome.name)
+        except OSError:
+            pass  # it comes back as it was
     _move(outcome, State.SENDING, "", now)
     save(handled)
     try:

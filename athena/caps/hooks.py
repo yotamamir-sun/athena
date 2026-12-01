@@ -358,11 +358,16 @@ def _hq_event(event, env):
             items.log_request(event.get("prompt"), event.get("session_id"))
 
 
-def main_hook(raw: str, env) -> str:
+def main_hook(raw: str, env, guard=None) -> str:
+    """`guard`: the word after `athena hook`. "heavy" is the heavy guard's own PreToolUse entry, in a worker's settings alone (heavy.py)."""
     event = json.loads(raw) if raw.strip() else {}
     if not isinstance(event, dict):
         return ""
     kind = event.get("hook_event_name")
+    if guard is not None:
+        heavy = caps.get("heavy")
+        said = heavy.answer(event) if heavy and guard == heavy.HOOK_ARG and kind == "PreToolUse" else {}
+        return json.dumps(said) if said else ""
     if kind == "PreToolUse":
         rules = caps.get("rules")
         said = rules.answer(event) if rules else {}
@@ -387,7 +392,8 @@ def main_hook(raw: str, env) -> str:
 
 def _run(args):
     try:
-        out = main_hook(sys.stdin.read(), os.environ)
+        words = getattr(args, "words", None) or []
+        out = main_hook(sys.stdin.read(), os.environ, words[0] if words else None)
         if out:
             print(out)
     except Exception as exc:
@@ -396,4 +402,5 @@ def _run(args):
 
 
 def commands():
-    return {"hook": caps.Command("internal: a Claude Code hook event on stdin", lambda p: None, _run, hidden=True)}
+    return {"hook": caps.Command("internal: a Claude Code hook event on stdin; `hook heavy` is the heavy guard", lambda p: None, _run,
+                                 hidden=True)}

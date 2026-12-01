@@ -177,7 +177,34 @@ def exec_line(name) -> str:
     return f"exec /bin/sh {shlex.quote(str(plan_script(name)))}"
 
 
+def _strip_heavy_guard(name):
+    """Settings as a worker spawned before the heavy guard has them."""
+    import json as _json
+    path = store.path("settings", f"{name}.json")
+    settings = _json.loads(path.read_text())
+    settings["hooks"]["PreToolUse"] = [e for e in settings["hooks"]["PreToolUse"] if not caps.get("heavy")._is_guard(e)]
+    path.write_text(_json.dumps(settings))
+
+
+def _guarded(name) -> bool:
+    import json as _json
+    path = store.path("settings", f"{name}.json")
+    return any(caps.get("heavy")._is_guard(e) for e in _json.loads(path.read_text())["hooks"]["PreToolUse"])
+
+
 class RestartTests(ReviveCase):
+    def test_an_older_worker_is_revived_with_the_heavy_guard_in_its_settings(self):
+        self.fleet()
+        self.adopt()
+        _strip_heavy_guard("w1")
+        self.restart()
+        self.tick(NOW + 300)
+        self.come_up("athena")
+        self.tick(NOW + 310)
+        self.assertEqual(self.typed_names(), ["athena", "w1"])
+        self.assertTrue(_guarded("w1"), "the settings it is revived on have the guard")
+        self.assertNotIn(" hook heavy", store.path("settings", "hq-rex.json").read_text() if store.path("settings", "hq-rex.json").exists() else "")
+
     def test_a_new_instance_brings_back_hq_and_two_workers_on_their_conversations_with_their_exact_flags(self):
         self.fleet()
         self.adopt()
