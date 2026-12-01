@@ -856,13 +856,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/action":
                 seq = d.take_action(req)
                 print(f"answer {answer_line(req)}: queued seq {seq}", file=sys.stderr, flush=True)
-                d.refresh(True)
-                return self._json(202, {"seq": seq})
-            if path == "/api/item":
+                answer = 202, {"seq": seq}
+            elif path == "/api/item":
                 d.take_item_action(req)
-                d.refresh(True)
-                return self._json(200, {"ok": True})
-            return self._show_session(req)
+                answer = 200, {"ok": True}
+            else:
+                return self._show_session(req)
+            d.refresh(True)
         except HTTPError as exc:
             if exc.msg == "not an answer" and path == "/api/item":
                 exc.msg = "not an item action"
@@ -872,6 +872,13 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as exc:
             print(f"{path}: {exc}", file=sys.stderr, flush=True)
             return self._json(503, {"error": f"it could not be written: {exc}"})  # athena: why, not the old bare 500
+        try:
+            return self._json(*answer)
+        except OSError as exc:
+            # The page went (a reload, a closed tab) once its answer was saved: the answer stands, and nobody is left to tell. Never
+            # a 503 down the same dead socket, and never "Broken pipe" alone in the log, which reads as a lost write.
+            self.close_connection = True
+            print(f"{path}: saved; the page left before the answer ({type(exc).__name__})", file=sys.stderr, flush=True)
 
     def _show_session(self, req):
         """athena's: show one of athena's Rex sessions, which Rex's Remote Control setting may refuse."""

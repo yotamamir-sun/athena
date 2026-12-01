@@ -49,7 +49,7 @@ function tick() {
 
 // Quick actions. A new page waits while the human is mid-gesture (a press, a collapse, typing a reply), so a push
 // never eats a click or a draft; the newest waiting page goes in once they are done.
-const token = document.querySelector('meta[name="athena-token"]')?.content || "";
+let token = document.querySelector('meta[name="athena-token"]')?.content || ""; // a restarted dash's is read again (call)
 const answered = new Set(); // asks answered here, kept off any page rendered before the server had the answer
 const drafts = new Map(); // where (an item, and "|bar" for its panel's answers) -> a reply being typed, kept across pages
 let held = null;
@@ -144,16 +144,43 @@ function release() {
   if (held !== null && !busy()) render(held);
 }
 
-async function post(body) {
-  const r = await fetch("/api/action", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Athena-Token": token },
-    body: JSON.stringify(body),
-  });
+// Every POST of this page. One the dash has not answered in POST_WAIT is given up and said so: a click never waits unseen. A
+// dash restarted since this page loaded refuses the old token ("reload the page"): the page reads the new one from a fresh copy
+// of itself and sends the answer once more, so a restart never eats a click.
+const POST_WAIT = 15000;
+async function freshToken() {
+  const r = await fetch("/", { headers: { Accept: "text/html" }, cache: "no-store" });
+  const found = (await r.text()).match(/<meta name="athena-token" content="([0-9a-f]+)">/);
+  if (!found) throw new Error("reload the page");
+  token = found[1];
+}
+async function call(url, body, retried = false) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), POST_WAIT);
+  let r;
+  try {
+    r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Athena-Token": token },
+      body: JSON.stringify(body),
+      signal: ctl.signal,
+    });
+  } catch (err) {
+    if (err.name !== "AbortError") throw new Error("the dashboard is not running");
+    // The POST may have reached the dash and been saved after all: the page cannot tell, so it says so.
+    throw Object.assign(new Error("the dashboard didn't answer; it may have been saved"), { unsure: true });
+  } finally {
+    clearTimeout(timer);
+  }
   const out = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(out.error || "not sent");
+  if (r.status === 403 && out.error === "reload the page" && !retried) {
+    await freshToken();
+    return call(url, body, true);
+  }
+  if (!r.ok) throw new Error(out.error || `the dashboard answered ${r.status}`);
   return out;
 }
+const post = (body) => call("/api/action", body);
 
 // The row collapses by height alone, never a fade; at once when the reader asks for less motion.
 function collapse(el) {
@@ -213,6 +240,7 @@ function answer(acts, body, text, hides = acts.hasAttribute("data-hides")) {
     answered.add(item);
     collapse(row);
   }
+  say("Sending…", false); // until the dash answers: a click it never got must not read as sent
   last = null;
   post({ item, ...body })
     .then(({ seq }) => {
@@ -222,22 +250,14 @@ function answer(acts, body, text, hides = acts.hasAttribute("data-hides")) {
     })
     .catch((err) => {
       answered.delete(item);
-      say("Not sent: " + err.message, false, 15000); // the reason stays up long enough to read
+      if (err.unsure) say("Not sent? " + err.message, false, 15000);
+      else say("Not sent: " + err.message, false, 15000); // the reason stays up long enough to read
       if (row) render(held ?? shown); // bring the row back
     });
 }
 
 // The dash's own calls, which work while athena is busy or down: Done and Snooze, undone by Reopen and Wake.
-async function postItem(body) {
-  const r = await fetch("/api/item", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Athena-Token": token },
-    body: JSON.stringify(body),
-  });
-  const out = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(out.error || "not done");
-  return out;
-}
+const postItem = (body) => call("/api/item", body);
 function snoozeUntil(what) {
   const t = new Date();
   if (/^\d+$/.test(what || "")) return Math.floor(t / 1000) + +what;
@@ -254,16 +274,18 @@ function itemCall(pill) {
   const row = !fullItem && (what === "done" || what === "snooze") ? pill.closest("li") : null;
   if (row) collapse(row);
   const said = { done: "Done", snooze: "Snoozed", reopen: "Reopened", wake: "Back now" }[what];
-  say(said, what === "done" || what === "snooze");
+  say("Sending…", false); // "Snoozed" only once the dash has it: a lost Snooze must never read as done (incident a164)
   last = null;
   postItem(body)
     .then(() => {
+      say(said, what === "done" || what === "snooze");
       last = { item, undoes: what === "done" ? "reopen" : "wake" };
       undo.disabled = false;
       if (fullItem) refresh();
     })
     .catch((err) => {
-      say("Not done: " + err.message, false);
+      if (err.unsure) say("Not done? " + err.message, false, 15000);
+      else say("Not done: " + err.message, false, 15000);
       if (row) render(held ?? shown);
     });
 }
@@ -330,13 +352,8 @@ function closeSnooze(acts) {
 
 // athena's Rex sessions: Show brings one of athena's sessions to the front in Rex.
 async function showSession(pill) {
-  const r = await fetch("/api/session", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Athena-Token": token },
-    body: JSON.stringify({ session: pill.closest("[data-session]").dataset.session }),
-  }).catch(() => null);
-  const out = await r?.json().catch(() => ({}));
-  if (!r?.ok) say("Not shown: " + (out?.error || "the dashboard did not answer"), false);
+  await call("/api/session", { session: pill.closest("[data-session]").dataset.session })
+    .catch((err) => say("Not shown: " + err.message, false, 15000));
 }
 
 main.addEventListener("click", (e) => {
@@ -490,10 +507,9 @@ search?.addEventListener("keydown", (e) => {
   filter();
 });
 
-const events = new EventSource("/events");
 const boot = document.querySelector('meta[name="athena-boot"]')?.content;
 // A restarted dash has a new token and maybe new files: a page from before it reloads, once per start.
-events.addEventListener("boot", (e) => boot && e.data !== boot && location.reload());
+const onBoot = (data) => boot && data !== boot && location.reload();
 // A full view takes its own <main> again on each push: the server's is the main page's. The Tickets view keeps its
 // ?view (board or list).
 async function refresh() {
@@ -504,9 +520,27 @@ async function refresh() {
 }
 // The search page's results are its own: a push of the main page's <main> would replace them (and did, at once, since
 // the stream sends the current page as soon as it connects).
-events.addEventListener("main", (e) => (fullItem || ticketsPage ? refresh() : searchPage ? null : render(e.data)));
-events.onopen = () => document.body.classList.remove("offline");
-events.onerror = () => document.body.classList.add("offline");
+const onMain = (data) => (fullItem || ticketsPage ? refresh() : searchPage ? null : render(data));
+const onLink = (up) => document.body.classList.toggle("offline", !up);
+
+// One live stream for every dash tab of this browser. A browser opens at most six connections to one host, and a stream
+// holds one for as long as its tab is open: with six dash tabs open, every answer's POST and every page load queued behind
+// them in the browser and never reached the dash, while the page said it was sent. The tab holding the STREAM lock keeps the
+// one EventSource and passes each event on to the other tabs; when it closes, the next tab takes the lock and the stream.
+const STREAM = "athena-events";
+function openStream(share) {
+  const events = new EventSource("/events");
+  const pass = (msg) => share?.postMessage(msg);
+  events.addEventListener("boot", (e) => (pass({ type: "boot", data: e.data }), onBoot(e.data)));
+  events.addEventListener("main", (e) => (pass({ type: "main", data: e.data }), onMain(e.data)));
+  events.onopen = () => (pass({ type: "link", up: true }), onLink(true));
+  events.onerror = () => (pass({ type: "link", up: false }), onLink(false));
+}
+if (navigator.locks && "BroadcastChannel" in window) {
+  const share = new BroadcastChannel(STREAM);
+  share.onmessage = ({ data: m }) => (m.type === "boot" ? onBoot(m.data) : m.type === "main" ? onMain(m.data) : onLink(m.up));
+  navigator.locks.request(STREAM, () => new Promise(() => openStream(share))); // held until this tab goes
+} else openStream(null);
 setInterval(tick, 30000);
 placeHealth();
 tick();

@@ -277,7 +277,7 @@ class DashClick(Case):
         self.assertIn("Not sent: ", script)
         self.assertIn("r.ok", script)
         self.assertIn(".catch", script)
-        answer = script[script.index("function answer("):script.index("async function postItem(")]
+        answer = script[script.index("function answer("):script.index("const postItem = ")]  # every POST goes through call()
         self.assertLess(answer.index(".then("), answer.index("say(text, true)"), "it says sent only once the server took it")
         self.assertIn('say("Not sent: " + err.message, false, 15000)', answer, "a refusal's reason stays up to be read")
 
