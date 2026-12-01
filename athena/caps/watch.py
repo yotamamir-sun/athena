@@ -499,7 +499,7 @@ rf"{_NAME} new worker \({_STATE}(?:, startup prompt)?\)", f"{_NAME} goal sent",
     rf"{_NAME} bot threads \+\d{{1,4}} #\d{{1,7}}", r"[\w.-]{1,100}/[\w.-]{1,100}#\d{1,7} bot threads \+\d{1,4}",
     f"{_NAME} goal unconfirmed", rf"{_NAME} closed in Rex · (?:retired|unsaved work kept|retire failed)",
     rf"(?:{_NAME}|[\w.-]{{1,100}}/[\w.-]{{1,100}}#\d{{1,7}}) left queue #\d{{1,7}}: {_QUEUE_WHY}",
-    rf"(?:{_NAME}|[\w.-]{{1,100}}/[\w.-]{{1,100}}#\d{{1,7}}) stuck #\d{{1,7}}: {_STUCK_WHY}")]  # athena's lines only: the new ones (stuck, timebox, limits, defaults armed) are gone
+    rf"(?:{_NAME}|[\w.-]{{1,100}}/[\w.-]{{1,100}}#\d{{1,7}}) stuck #\d{{1,7}}: {_STUCK_WHY}")]  # athena's lines only: the old worker ones (stuck, timebox, limits, defaults armed) are gone; `stuck #<n>` is a PR's
 _REDUCED = [
     (re.compile(rf"^({_NAME}) pr opened https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{{1,7}})$"), lambda m: f"{m[1]} pr opened #{m[2]}"),
     (re.compile(rf"^({_NAME}) pr opened #(\d{{1,7}})$"), lambda m: f"{m[1]} pr opened #{m[2]}"),

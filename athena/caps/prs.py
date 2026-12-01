@@ -93,7 +93,6 @@ def reduce_checks(rollup) -> str:
 
 _IN_QUEUE = re.compile(r"^\s*Position \d+ of \d+ in the merge queue", re.I)
 _OUT_OF_QUEUE = re.compile(r"^\s*(?:left|not in) the merge queue\b", re.I)  # as follow._LEFT reads a drop
-_FAILED = ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT")
 QUEUE_TEXT_AGE = 7 * 86400
 
 
@@ -134,14 +133,10 @@ def queue_text(slug, head, at) -> tuple:
 def with_queue(p: dict, slug) -> dict:
     """p, queued when a bot merge queue holds it: its `merge-queue` status is pending and its text says "Position n of m in the merge
     queue". Run where the PR is fetched, never on a render; anything else (left, not in the queue, unknown) is not queued. `dropped`:
-    the queue's status says it left or is not in the queue ("Left the merge queue", "Not in the merge queue: <why>"), or failed."""
+    the queue's own text says it left or is not in the queue ("Left the merge queue", "Not in the merge queue: <why>"), read in the
+    same call. A failed `merge-queue` status is a failed check already (reduce_checks), and reads as checks failing."""
     check = p.get("queue") if isinstance(p.get("queue"), dict) else None
-    if p.get("queued") or not check or not slug or not p.get("head"):
-        return p
-    if check.get("state") in _FAILED:
-        p["dropped"] = True
-        return p
-    if check.get("state") not in _WAITING:
+    if p.get("queued") or not check or check.get("state") not in _WAITING or not slug or not p.get("head"):
         return p
     text, _ = queue_text(slug, p["head"], str(check.get("at") or ""))
     p["queued"] = bool(_IN_QUEUE.match(text))

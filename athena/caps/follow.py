@@ -554,27 +554,33 @@ def stuck_reason(p) -> str:
         return "conflicts"
     if p.get("dropped"):
         return "dropped from the queue"
-    if p.get("review") != "APPROVED" and not p.get("requested"):
-        return "not approved, no reviewer"
+    move = p.get("move") if isinstance(p.get("move"), dict) else {}
+    if p.get("review") == "REVIEW_REQUIRED" and not p.get("requested") and move.get("kind") != "awaiting":
+        return "not approved, no reviewer"  # a review is required, none is asked, and no post in #open-prs waits on one
     return ""
 
 
 def stuck_prs(targets, last, now) -> tuple:
     """Followed open PRs with auto-merge on, out of the merge queue and stuck (stuck_reason) for STUCK_AFTER on one head: ({key:
     entry}, lines). Each wakes HQ once per head and reason with `<w> stuck #<n>: <why>`, or `<owner/repo>#<n> stuck #<n>: <why>`
-    with no live worker, for HQ to route to the PR's worker. A new head starts the clock again; a PR no longer stuck is forgotten.
-    Kept in run/stuck.json."""
+    with no live worker, for HQ to route to the PR's worker. A new head starts the clock again; one that comes unstuck stops it, and
+    what was told for its head stays told (a rerun failing again is not news). A PR no longer followed open is forgotten. Kept in
+    run/stuck.json."""
     from athena.caps.watch import Line
     out, lines = {}, []
     for key, p, worker, _ in targets:
         why = stuck_reason(p)
-        if not why:
-            continue
         head = str(p.get("head") or "")
         before = last.get(key) if isinstance(last.get(key), dict) else {}
-        entry = dict(before) if before.get("head") == head else {"head": head, "since": now, "told": []}
+        entry = dict(before) if before.get("head") == head else {"head": head, "since": None, "told": []}
         told = [w for w in entry.get("told") or [] if isinstance(w, str)]
-        if why not in told and now - float(entry.get("since") or now) >= STUCK_AFTER:
+        if not why:
+            if told:
+                out[key] = {"head": head, "since": None, "told": told}
+            continue
+        if entry.get("since") is None:
+            entry["since"] = now
+        if why not in told and now - float(entry["since"]) >= STUCK_AFTER:
             number = key.rpartition("#")[2]
             lines.append(Line(f"{worker or key} stuck #{number}: {why}", "wake", worker or "", f"{head} {why}"))
             told.append(why)

@@ -3,23 +3,19 @@
 open PR says whether auto-merge is on. sun-security/platform#12062 (approved, green, auto-merge off, not queued) sat in "Approved /
 queued"; #10998 (auto-merge on, checks failing, "Not in the merge queue: not approved") read as "in review, held back". A Discuss
 on a card was lost: each dash tab held one of the browser's six connections to the dash with its own live stream, so with six tabs
-open the click's POST never left the browser. The watch wakes HQ when a PR with auto-merge on sits stuck outside the queue."""
+open the click's POST never left the browser (tests/test_dash_clicks.py). The watch wakes HQ when a PR with auto-merge on sits stuck
+outside the queue."""
 import json
 import re
-import shutil
-import threading
-import urllib.request
 from unittest import mock
 
 from harness import ROOT, Case, store
 
-from athena.caps import follow, items, prs, watch
-from athena.caps.dash import page, server, state, tickets, view
+from athena.caps import follow, prs, watch
+from athena.caps.dash import page, state, tickets, view
 from athena.caps.dash.state import PR, Move, Snapshot, Watch
 
 NOW = 1791500000
-FIXTURE = ROOT / "tests" / "fixtures" / "dash" / "tickets"
-APP_JS = (ROOT / "athena/caps/dash/static/app.js").read_text()
 
 
 def open_pr(n=1, **kw) -> PR:
@@ -135,84 +131,9 @@ class QueueWord(Case):
         self.assertEqual(self.word("Not in the merge queue: not approved"), (False, True, 1), "#10998")
         self.assertEqual(self.word("Left the merge queue: a required check failed"), (False, True, 1))
         self.assertEqual(self.word("Waiting for checks"), (False, False, 1))
-        self.assertEqual(self.word("", state="FAILURE"), (False, True, 0), "a failed queue status is a drop, with no call")
+        self.assertEqual(self.word("", state="FAILURE"), (False, None, 0), "a failed queue status is a failed check: no call")
         self.assertEqual(self.word("", state="SUCCESS"), (False, None, 0))
-
-
-class Discuss(Case):
-    """A Discuss (or Reply) on a Tickets card reaches `athena ask queue` and rings HQ, with any number of dash tabs open."""
-
-    def setUp(self):
-        super().setUp()
-        shutil.copytree(FIXTURE, self.state, dirs_exist_ok=True)
-        self.dash = server.Server(self.state, 0, "acme", athena=False)
-        self.dash.now = lambda: NOW
-        httpd = server.DashHTTPServer(("127.0.0.1", 0), server.make_handler(self.dash))
-        httpd.daemon_threads = True
-        self.dash.port = httpd.server_address[1]
-        self.dash.refresh(True)
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        self.addCleanup(httpd.server_close)
-        self.addCleanup(httpd.shutdown)
-        self.base = f"http://127.0.0.1:{self.dash.port}"
-
-    def post(self, body, token=None):
-        req = urllib.request.Request(self.base + "/api/action", method="POST", data=json.dumps(body).encode(), headers={
-            "Content-Type": "application/json", "X-Athena-Token": token or self.dash.token, "Origin": self.base})
-        try:
-            with urllib.request.urlopen(req, timeout=5) as r:
-                return r.status, json.loads(r.read())
-        except urllib.error.HTTPError as exc:
-            return exc.code, json.loads(exc.read() or b"{}")
-
-    def test_a_cards_discuss_is_queued_and_rings_hq(self):
-        _, html = self.dash.ticket_index()
-        target = re.search(r'<li id="t-abc-202".*?<div class="acts ticket-acts" data-item="([^"]+)"', html, re.S)[1]
-        self.assertEqual(self.post({"item": target, "discuss": True})[0], 202)
-        self.assertEqual(self.post({"item": target, "text": "hold it until Friday"})[0], 202)
-        entries = items.queue(now=NOW + 60)
-        self.assertEqual([(e["item"], e.get("discuss"), e.get("reply")) for e in entries],
-                         [(target, True, None), (target, None, "hold it until Friday")])
-        lines = [line.text for line in items.tick(None, NOW + 60) if line.kind == "wake"]
-        self.assertEqual(lines, [f"dash-queue {entries[-1]['seq']}"], "HQ is rung for it")
-        self.assertTrue(watch.RING.match(lines[0]))
-
-    def test_a_stale_token_is_refused_by_name_and_the_page_has_the_new_one(self):
-        """A dash restarted since the page loaded refuses its token with "reload the page"; the page reads the new one from "/"."""
-        code, out = self.post({"item": "t3", "discuss": True}, token="0" * 32)
-        self.assertEqual((code, out.get("error")), (403, "reload the page"))
-        with urllib.request.urlopen(self.base + "/", timeout=5) as r:
-            fresh = re.search(r'<meta name="athena-token" content="([0-9a-f]+)">', r.read().decode())[1]
-        self.assertEqual(fresh, self.dash.token)
-        self.assertEqual(self.post({"item": "t3", "discuss": True}, token=fresh)[0], 202)
-
-    def test_one_live_stream_for_every_tab(self):
-        """The browser's six connections to the dash: each tab's own EventSource held one, so six tabs starved every POST and page
-        load. One tab (the Web Lock's holder) keeps the only stream and passes its events to the others over a BroadcastChannel."""
-        self.assertEqual(APP_JS.count('new EventSource("/events")'), 1)
-        stream = APP_JS[APP_JS.index("function openStream(share)"):]
-        self.assertIn('new EventSource("/events")', stream[:stream.index("\n}\n")], "opened only inside openStream")
-        self.assertIn("navigator.locks.request(STREAM, () => new Promise(() => openStream(share)))", APP_JS, "held while the tab lives")
-        self.assertIn("const share = new BroadcastChannel(STREAM);", APP_JS)
-        for event in ('pass({ type: "boot", data: e.data })', 'pass({ type: "main", data: e.data })'):
-            self.assertIn(event, APP_JS, "the holder passes every event on")
-        self.assertIn('m.type === "boot" ? onBoot(m.data) : m.type === "main" ? onMain(m.data) : onLink(m.up)', APP_JS)
-        self.assertIn("} else openStream(null);", APP_JS, "a browser with no Web Locks keeps a stream of its own")
-
-    def test_a_click_says_sent_only_once_the_dash_has_it(self):
-        answer = APP_JS[APP_JS.index("function answer("):APP_JS.index("// The dash's own calls")]
-        self.assertLess(answer.index('say("Sending…", false)'), answer.index("post({ item, ...body })"))
-        self.assertLess(answer.index("post({ item, ...body })"), answer.index("say(text, true)"), "the sent text after the dash answers")
-        self.assertIn('say("Not sent: " + err.message, false, 15000)', answer)
-        call = APP_JS[APP_JS.index("async function call("):APP_JS.index("const post = ")]
-        self.assertIn("setTimeout(() => ctl.abort(), POST_WAIT)", call, "a POST the browser holds back is given up, and said so")
-        self.assertIn('"the dashboard did not answer"', call)
-        self.assertIn('if (r.status === 403 && out.error === "reload the page" && !retried)', call)
-        self.assertIn("await freshToken();\n    return call(url, body, true);", call, "a restarted dash's token, then once more")
-        for route in ('const post = (body) => call("/api/action", body);', 'const postItem = (body) => call("/api/item", body);',
-                      'await call("/api/session",'):
-            self.assertIn(route, APP_JS)
-        self.assertEqual(len(re.findall(r'method: "POST"', APP_JS)), 1, "every POST goes through call")
+        self.assertEqual(prs.reduce_checks([{"name": "ci", "conclusion": "STARTUP_FAILURE"}]), "failure", "checks keep every failure")
 
 
 class StuckWake(Case):
@@ -227,7 +148,9 @@ class StuckWake(Case):
         self.assertEqual(follow.stuck_reason(self.pr(mergeable="CONFLICTING")), "conflicts")
         self.assertEqual(follow.stuck_reason(self.pr(dropped=True)), "dropped from the queue")
         self.assertEqual(follow.stuck_reason(self.pr(review="REVIEW_REQUIRED")), "not approved, no reviewer")
-        for quiet in (self.pr(), self.pr(review="REVIEW_REQUIRED", requested=["alex"]), self.pr(checks="failure", auto_merge=False),
+        for quiet in (self.pr(), self.pr(review="REVIEW_REQUIRED", requested=["alex"]), self.pr(review=""),
+                      self.pr(review="CHANGES_REQUESTED"), self.pr(review="REVIEW_REQUIRED", move={"kind": "awaiting"}),
+                      self.pr(checks="failure", auto_merge=False),
                       self.pr(checks="failure", queued=True), self.pr(checks="failure", draft=True), self.pr(checks="failure", state="MERGED")):
             self.assertEqual(follow.stuck_reason(quiet), "", quiet)
 
@@ -251,13 +174,16 @@ class StuckWake(Case):
         self.assertEqual(tick(self.pr(checks="failure", head="b" * 40), follow.STUCK_AFTER + 800), [], "a new head starts again")
         self.assertEqual(tick(self.pr(checks="failure", head="b" * 40), 2 * follow.STUCK_AFTER + 800, worker=None),
                          [f"{key} stuck #10998: checks failing"], "no live worker: the PR's own name")
-        self.assertEqual(tick(self.pr(), 3 * follow.STUCK_AFTER), [], "no longer stuck")
-        self.assertEqual(last, {}, "and forgotten")
+        self.assertEqual(tick(self.pr(head="b" * 40), 3 * follow.STUCK_AFTER), [], "no longer stuck")
+        self.assertEqual(tick(self.pr(checks="failure", head="b" * 40), 5 * follow.STUCK_AFTER, worker=None), [],
+                         "a rerun failing again on the same head is not news")
+        self.assertEqual(store.read_dict(store.path("run", "stuck.json"))[key]["told"], ["checks failing"], "kept on disk")
+        last, _ = follow.stuck_prs([], last, NOW + 6 * follow.STUCK_AFTER)
+        self.assertEqual(last, {}, "a PR no longer followed open is forgotten")
         self.assertTrue(all(kind == "wake" for _, kind in told))
         for text, _ in told:
             self.assertEqual(watch.allow_line(text), text, "a wake HQ may read")
         self.assertIsNone(watch.allow_line("plt-1 stuck #10998: Not in the merge queue: rm -rf"), "never GitHub's own words")
-        self.assertEqual(store.read_dict(store.path("run", "stuck.json")), {}, "kept on disk")
 
     def test_the_skill_says_what_to_do(self):
         skill = (ROOT / "plugin/skills/athena/SKILL.md").read_text()
