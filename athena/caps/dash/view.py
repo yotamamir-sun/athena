@@ -601,7 +601,7 @@ def pr_actions(it: Item, m, open_prs: bool) -> Actions:
     elif m.kind in ("approved", "mergeable"):
         a.open_pr, a.num = it.raw_pr.url, f"#{pr_number_of(key)}"
         a.go, a.head = m.athena_merges and it.raw_pr.head != "", it.raw_pr.head
-        a.auto_merge = m.kind == "approved" and can_auto_merge(it.raw_pr, m)
+        a.auto_merge = can_auto_merge(it.raw_pr, m)  # ready either way GitHub reads it: approved, or no review rule to wait on
     elif m.kind == "changes":
         a.open_pr, a.num = it.raw_pr.url, f"#{pr_number_of(key)}"
     else:

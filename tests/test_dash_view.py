@@ -665,7 +665,7 @@ class Kinds(DashCase):
             ("approved", False, "open-pr discuss reply"),  # a human-merge repo: the human merges on GitHub
             ("approved", True, "open-pr go auto-merge discuss reply"),
             ("mergeable", False, "open-pr discuss reply"),
-            ("mergeable", True, "open-pr go discuss reply"),
+            ("mergeable", True, "open-pr go auto-merge discuss reply"),  # "your go to merge": as approved, Auto-merge too
             ("changes", False, "open-pr discuss reply"),
             ("changes", True, "open-pr discuss reply"),  # Merge is for a PR that is ready, nothing else
         ]:
@@ -1277,6 +1277,25 @@ class NeededFromYou(DashCase):
         v = build(s, FIXTURE_NOW, "acme")
         self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done reply")
         self.assertTrue(v.actionable["pr:acme/web#20"].allows("auto-merge"))
+
+    def test_a_finished_workers_ready_pr_offers_auto_merge_on_every_row(self):
+        """sun-security/platform#12062's shape: a live worker reported DONE on a green PR, auto-merge off, in a repo athena merges,
+        ready either way GitHub reads it ("approved" or "your go to merge"). Its worker row and the item that names it with --pr
+        both offer Auto-merge at its head, beside Merge."""
+        for label, kind in (("approved · your go to merge", "approved"), ("your go to merge", "mergeable")):
+            with self.subTest(kind=kind):
+                p = self.approved()
+                p.head, p.move = "d3644637a1b3", Move(label=label, kind=kind, needs=True, athena_merges=True)
+                a = item("a1", "request", "you", "PLT-7890 start", "PLT-7890 #20: approved, green", FIXTURE_NOW - 60)
+                a.pr = "acme/web#20"
+                s = Snapshot(asks=[a], workers=[Worker(name="w1", state="live", updated=FIXTURE_NOW)], hooks={"w1": Hook(state="done")},
+                             watch=Watch(ts=FIXTURE_NOW, workers={"w1": WatchWorker(pr=p)}))
+                v = build(s, FIXTURE_NOW, "acme")
+                self.assertIn("go auto-merge", self.row_pills(v, "w-w1"), "the worker row")
+                self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done reply", "the item carrying it")
+                html = render(v)
+                for row in ("w-w1", "ask-a1"):
+                    self.assertIn('data-option="auto-merge" data-head="d3644637a1b3"', between(html, f'<li id="{row}"', "</li>"), row)
 
     def test_sent_auto_merge_leaves_the_item_row_saying_so(self):
         a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
