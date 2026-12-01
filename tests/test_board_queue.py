@@ -61,14 +61,32 @@ class Columns(Case):
                                      "move": Move(label="approved · auto-merge on", kind="queued", needs=False)}),
                          ("automerge", "approved · auto-merge on, not queued yet"))
 
-    def test_dropped_is_stuck_and_says_so(self):
+    def test_dropped_is_back_in_review_and_says_why(self):
+        """The human (a161): kicked out of the queue, for whatever reason, it is back In review until fixed and queued again."""
         self.assertEqual(self.col(review="APPROVED", auto_merge=True, dropped=True, checks="success"),
-                         ("stuck", "stuck: dropped from the queue"))
+                         ("review", "back in review: dropped from the merge queue"))
+        self.assertEqual(self.col(review="APPROVED", auto_merge=True, dropped=True, mergeable="CONFLICTING"),
+                         ("review", "back in review: dropped from the merge queue · conflicts"))
+        self.assertEqual(self.col(review="APPROVED", auto_merge=True, dropped=True, queued=True), ("queued", "in merge queue"),
+                         "queued again: the queue's word now wins")
+
+    def test_platform_11860_dropped_on_a_flaky_check(self):
+        """PLT-7802's platform#11860: approved, auto-merge on, dropped by the queue on a flaky check. In review, never In merge
+        queue; its card says it was dropped."""
+        idx = board(open_pr(11860, review="APPROVED", auto_merge=True, dropped=True, checks="failure",
+                            move=Move(label="checks failing", kind="failing", needs=True)))
+        html = page.Page(NOW).tickets_main(idx)
+        self.assertIn('id="t-plt-1"', column_of(html, "review"))
+        self.assertNotIn('id="t-plt-1"', column_of(html, "queued"))
+        self.assertIn('<span class="queue-state stuck">dropped from the merge queue · checks failing</span>', column_of(html, "review"))
+        self.assertIn("back in review: dropped from the merge queue · checks failing", column_of(html, "review"))
 
     def test_each_stuck_reason(self):
         """#10998: auto-merge on, checks failing, the queue saying "Not in the merge queue: not approved"."""
+        self.assertEqual(self.col(auto_merge=True, checks="failure", review="REVIEW_REQUIRED"), ("stuck", "stuck: checks failing"),
+                         "never queued: stuck")
         self.assertEqual(self.col(auto_merge=True, checks="failure", dropped=True, review="REVIEW_REQUIRED"),
-                         ("stuck", "stuck: checks failing"))
+                         ("review", "back in review: dropped from the merge queue · checks failing"), "#10998: dropped, so in review")
         self.assertEqual(self.col(**{**APPROVED_GO, "mergeable": "CONFLICTING"}), ("stuck", "stuck: conflicts"))
         self.assertEqual(self.col(auto_merge=True, review="REVIEW_REQUIRED"), ("stuck", "stuck: not approved, no reviewer"))
         self.assertEqual(self.col(review="REVIEW_REQUIRED", requested=["alex"]), ("review", "in review"), "a reviewer is asked")
@@ -79,9 +97,9 @@ class Columns(Case):
         self.assertEqual(self.col(checks="failure", move=working)[0], "review")
         self.assertEqual(self.col(checks="failure", mergeable="CONFLICTING", move=working), ("stuck", "stuck: conflicts"))
 
-    def test_the_board_has_a_column_each_and_the_stuck_one_beats_the_rest(self):
+    def test_the_board_has_a_column_each(self):
         idx = board(open_pr(1, **APPROVED_GO), open_pr(2, queued=True), open_pr(3, checks="failure", auto_merge=True))
-        self.assertEqual(idx.tickets["PLT-1"].stage, "stuck", "one stuck PR makes its ticket stuck, whatever its others do")
+        self.assertEqual(idx.tickets["PLT-1"].stage, "stuck", "its last PR, #3, is stuck")
         html = page.Page(NOW).tickets_main(idx)
         self.assertEqual(re.findall(r'<h3 id="h-stage-[a-z]+">([^<]+) <span', html),
                          ["Filed", "In progress", "In review", "Stuck", "Approved · your go", "Auto-merge on", "In merge queue", "Merged"])
@@ -91,6 +109,33 @@ class Columns(Case):
         self.assertIn("stuck: checks failing", card)
         for key in ("approved", "automerge", "queued"):
             self.assertIn('<p class="empty">None.</p>', column_of(html, key))
+
+
+class LastPR(Case):
+    """The human (a161): a card is a ticket, and a ticket may have several PRs; it is placed by its last one, the most recently
+    opened, not by any or the best of them."""
+
+    def stage(self, *prs_):
+        idx = board(*prs_)
+        return idx.tickets["PLT-1"].stage, idx.tickets["PLT-1"].target
+
+    def test_the_most_recently_opened_decides(self):
+        self.assertEqual(self.stage(open_pr(1, queued=True, created=NOW - 7200), open_pr(2, requested=["alex"], created=NOW - 60)),
+                         ("review", "pr:acme/web#2"), "an older PR in the queue does not carry a newer one in review")
+        self.assertEqual(self.stage(open_pr(1, requested=["alex"], created=NOW - 7200), open_pr(2, queued=True, created=NOW - 60)),
+                         ("queued", "pr:acme/web#2"))
+        self.assertEqual(self.stage(open_pr(1, queued=True, created=NOW - 60), open_pr(2, requested=["alex"], created=NOW - 7200)),
+                         ("queued", "pr:acme/web#1"), "opened last, whatever its number")
+
+    def test_a_merged_last_pr_is_merged_and_a_closed_one_is_passed_over(self):
+        merged = PR(number=3, url="https://github.com/acme/web/pull/3", title="PLT-1: last", state="MERGED", created=NOW - 60)
+        self.assertEqual(self.stage(open_pr(1, requested=["alex"], created=NOW - 7200), merged)[0], "merged")
+        closed = PR(number=4, url="https://github.com/acme/web/pull/4", title="PLT-1: given up", state="CLOSED", created=NOW - 30)
+        self.assertEqual(self.stage(open_pr(1, queued=True, created=NOW - 7200), closed), ("queued", "pr:acme/web#1"),
+                         "a PR closed unmerged was given up or replaced: the last live one decides")
+
+    def test_no_creation_time_falls_back_to_the_number(self):
+        self.assertEqual(self.stage(open_pr(1, queued=True), open_pr(2, dropped=True, review="APPROVED"))[0], "review")
 
 
 class Badge(Case):
@@ -131,7 +176,7 @@ class QueueWord(Case):
         self.assertEqual(self.word("Not in the merge queue: not approved"), (False, True, 1), "#10998")
         self.assertEqual(self.word("Left the merge queue: a required check failed"), (False, True, 1))
         self.assertEqual(self.word("Waiting for checks"), (False, False, 1))
-        self.assertEqual(self.word("", state="FAILURE"), (False, None, 0), "a failed queue status is a failed check: no call")
+        self.assertEqual(self.word("", state="FAILURE"), (False, True, 0), "a failed queue status: kicked out, with no call")
         self.assertEqual(self.word("", state="SUCCESS"), (False, None, 0))
         self.assertEqual(prs.reduce_checks([{"name": "ci", "conclusion": "STARTUP_FAILURE"}]), "failure", "checks keep every failure")
 

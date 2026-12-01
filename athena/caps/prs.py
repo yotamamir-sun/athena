@@ -134,9 +134,14 @@ def with_queue(p: dict, slug) -> dict:
     """p, queued when a bot merge queue holds it: its `merge-queue` status is pending and its text says "Position n of m in the merge
     queue". Run where the PR is fetched, never on a render; anything else (left, not in the queue, unknown) is not queued. `dropped`:
     the queue's own text says it left or is not in the queue ("Left the merge queue", "Not in the merge queue: <why>"), read in the
-    same call. A failed `merge-queue` status is a failed check already (reduce_checks), and reads as checks failing."""
+    same call, or its `merge-queue` status failed outright (no call): kicked out, for whatever reason."""
     check = p.get("queue") if isinstance(p.get("queue"), dict) else None
-    if p.get("queued") or not check or check.get("state") not in _WAITING or not slug or not p.get("head"):
+    if p.get("queued") or not check or not slug or not p.get("head"):
+        return p
+    if check.get("state") in _FAILED:  # the queue's own status failed: kicked out, as a check that failed
+        p["dropped"] = True
+        return p
+    if check.get("state") not in _WAITING:
         return p
     text, _ = queue_text(slug, p["head"], str(check.get("at") or ""))
     p["queued"] = bool(_IN_QUEUE.match(text))

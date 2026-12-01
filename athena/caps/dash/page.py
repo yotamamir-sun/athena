@@ -246,6 +246,9 @@ class Page:
                     ' <span class="automerge off">auto-merge off</span>')
         if p.queued:
             out += ' <span class="queue-state in">in merge queue</span>'
+        elif p.dropped:  # back in review: why it left, and what else holds it
+            why = f" · {p.stuck}" if p.stuck and p.stuck != "dropped from the queue" else ""
+            out += f' <span class="queue-state stuck">dropped from the merge queue{e(why)}</span>'
         elif p.stuck:
             out += f' <span class="queue-state stuck">stuck: {e(p.stuck)}</span>'
         return out + (self.split(p.split) if split else "") + "</li>"

@@ -396,7 +396,7 @@ class Stages(Case):
         _, idx = fixture()
         self.assertEqual(idx.tickets["ABC-202"].target, "t3", "its open item")
         self.assertEqual(idx.tickets["ABC-201"].target, "pr:acme/web#41", "no item: its PR")
-        self.assertEqual(idx.tickets["ABC-205"].target, "pr:acme/web#50", "the open PR its stage comes from")
+        self.assertEqual(idx.tickets["ABC-205"].target, "pr:acme/web#51", "its last PR, which its stage comes from")
         s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="live", updated=NOW)])
         self.assertEqual(index(s)[1].tickets["PLT-1"].target, "w-w", "no item, no PR: its worker")
         # A retired worker has no row to answer, on the main screen or here: its ticket offers no Reply or Discuss.
