@@ -181,6 +181,11 @@ def _relaunch(ctx, handled, outcome, now) -> list:
         _move(outcome, State.TYPED, "", now)
     except plan.UNREADABLE as exc:
         _move(outcome, State.UNCONFIRMED, f"Rex: {exc}", now)
+    if outcome.kind is Kind.WORKER:
+        try:  # Rex keeps window labels across a restart; one it left bare gets `<name> · <words>` back (REX-LABEL)
+            agents.mend_window_label(ctx.backend, _target(outcome))
+        except (*plan.UNREADABLE, OSError):
+            pass  # the watch's sessions tick puts it back
     if outcome.kind is Kind.HQ:
         hq = caps.get("hq")
         record = hq.load()

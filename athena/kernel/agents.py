@@ -33,6 +33,56 @@ def place_of(record) -> Place:
     return Place(record.get("space"), record.get("block"), record.get("window"))
 
 
+WINDOW_WORDS = 4  # at most this many words of a title after a worker's name on its window
+WINDOW_SEP = " · "
+
+
+def _without_ticket(text, linear) -> str:
+    """`text` with its ticket id gone, however it is written there: `PLT-1`, `[PLT-1]`, `plt-1-` in a branch."""
+    if not linear:
+        return text
+    return re.sub(rf"[\[(]?\b{re.escape(linear)}\b[\])]?[:·|—–_-]?", " ", text, flags=re.I)
+
+
+def window_words(title=None, linear=None, branch=None, given=None) -> str:
+    """The few words after a worker's name on its Rex window: `--label` as given, else its title's (no ticket id), else its branch's;
+    lowercased, at most WINDOW_WORDS. "" when there are none."""
+    if given and given.split():
+        return " ".join(given.split())[:64]
+    source = title or (branch.rsplit("/", 1)[-1] if branch else "")
+    source = _without_ticket(source, linear)
+    if not title:
+        source = source.replace("-", " ").replace("_", " ")
+    words = [w for w in source.lower().split() if w.strip(":·|—–-")]
+    return " ".join(words[:WINDOW_WORDS]).strip(" :·|—–-")[:64]
+
+
+def window_label(name, record=None) -> str:
+    """What a worker's window is called in Rex: `<name> · <a few words>` (REX-LABEL). The words are the ledger's `window_words`,
+    chosen at spawn; a worker from before them gets them from its title or branch. Just the name when there are none."""
+    record = record or {}
+    words = record.get("window_words")
+    if words is None:
+        words = window_words(record.get("title"), record.get("linear"), record.get("branch"))
+    return f"{name}{WINDOW_SEP}{words}"[:128] if words and words != name else name
+
+
+def mend_window_label(backend, record, windows=None):
+    """A live worker's window that shows only its bare name (or no label) gets `<name> · <words>` back: a window made before
+    window labels, or one a relaunch or a Rex restart left bare. Any other label is a person's, and stays. The label set, or None.
+    `windows` is the space's [{id, label}] when the caller has it. Raises BackendError as the backend does."""
+    name, space, window = record.get("name"), record.get("space"), record.get("window")
+    want = window_label(name, record) if name else None
+    if not want or want == name or not space or not window:
+        return None
+    windows = backend.windows(space) if windows is None else windows
+    found = next((w for w in windows if w.get("id") == window), None)
+    if found is None or (found.get("label") or name) != name:
+        return None
+    backend.label(place_of(record), window=want)
+    return want
+
+
 def _ps_program() -> str:
     return os.environ.get("ATHENA_PS") or "ps"
 
@@ -68,25 +118,26 @@ def launcher(name, cwd, argv, env=None, agent="claude") -> Path:
     return path
 
 
-def start(backend, name, label, cwd, argv, env=None, repo=None, agent="claude") -> Place:
-    """Given `repo`, in a window named for it in the repo's session, made with its first worker: Rex's sidebar groups workers by
-    repo. Without, in a session of its own."""
+def start(backend, name, label, cwd, argv, env=None, repo=None, agent="claude", window=None) -> Place:
+    """Given `repo`, in a window labelled `window` (window_label: its name and a few words) in the repo's session, made with its
+    first worker: Rex's sidebar groups workers by repo. Without, in a session of its own. Its block carries its bare name."""
+    window = window or name
     pid_file(name).unlink(missing_ok=True)
     forget_pi(name)  # a new worker of an old name never reads the old one's mark or messages, a quit retire left unread above all
     run = ["/bin/sh", str(launcher(name, cwd, argv, env, agent))]
     if not repo:
-        return backend.create(label, cwd, run, block_label=name)
+        return backend.create(label, cwd, run, block_label=name, window_label=window)
     with store.locked("locks/repo-sessions.lock"):
         key = os.path.realpath(str(repo))
         known = store.read_dict(_repo_sessions())
         space = known.get(key)
         if space and space in {s["id"] for s in backend.spaces()}:
             try:
-                return backend.new_window(space, cwd, run, window_label=name, block_label=name)
+                return backend.new_window(space, cwd, run, window_label=window, block_label=name)
             except BackendError as exc:
                 if exc.code != "not_found":
                     raise
-        place = backend.create(repo_session_label(key), cwd, run, block_label=name, window_label=name)
+        place = backend.create(repo_session_label(key), cwd, run, block_label=name, window_label=window)
         store.write_json(_repo_sessions(), {**known, key: place.space})
         return place
 
@@ -138,15 +189,16 @@ def forget_repo_session(space):
     store.write_json(_repo_sessions(), {k: v for k, v in known.items() if v != space})
 
 
-def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude") -> Place:
-    """In a new window of the same space when it still exists, else in a new space. Its window and block carry its name.
-    The old block stays open: the caller records the new place, then closes it with close_replaced."""
+def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude", window=None) -> Place:
+    """In a new window of the same space when it still exists, else in a new space. Its block carries its name, its window
+    `window` (else its name). The old block stays open: the caller records the new place, then closes it with close_replaced."""
+    window = window or name
     pid_file(name).unlink(missing_ok=True)
     run = ["/bin/sh", str(launcher(name, cwd, argv, env, agent))]
     known = {s["id"] for s in backend.spaces()}
     if record.get("space") in known:
-        return backend.new_window(record["space"], cwd, run, window_label=name, block_label=name, focus=True)
-    return backend.create(label or name, cwd, run, block_label=name, window_label=name)
+        return backend.new_window(record["space"], cwd, run, window_label=window, block_label=name, focus=True)
+    return backend.create(label or name, cwd, run, block_label=name, window_label=window)
 
 
 def close_replaced(backend, record, place):

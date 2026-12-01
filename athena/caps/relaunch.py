@@ -344,7 +344,8 @@ def _open(backend, target, path):
     except BackendError as exc:
         if exc.code != "not_found":
             raise
-    return backend.new_window(old.space, cwd, argv, window_label=target.name, block_label=target.name)
+    window = agents.window_label(target.name, record) if target.kind is plan.Kind.WORKER else target.name
+    return backend.new_window(old.space, cwd, argv, window_label=window, block_label=target.name)
 
 
 def _close(backend, place):
@@ -359,7 +360,12 @@ def _record(target, place, session):
     """The new block on record, before the old one closes: status, screen and the watch follow it from here."""
     if target.kind is plan.Kind.WORKER:
         ledger.append("update", target.name, space=place.space, window=place.window, block=place.block, relaunched=time.time())
-        return {**target.record, "space": place.space, "window": place.window, "block": place.block}
+        updated = {**target.record, "name": target.name, "space": place.space, "window": place.window, "block": place.block}
+        try:  # its window keeps `<name> · <words>`, whichever way the new block came (REX-LABEL)
+            agents.mend_window_label(caps.CTX.backend, updated)
+        except (BackendError, OSError, ValueError):
+            pass  # the watch's sessions tick puts it back
+        return updated
     hq = _hq()
     updated = {**hq.load(), "backend": caps.CTX.backend.name, "space": place.space, "window": place.window, "block": place.block,
                "session": session}
