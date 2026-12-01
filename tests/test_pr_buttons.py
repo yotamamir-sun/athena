@@ -12,6 +12,7 @@ from athena.caps.dash.state import Action, Ask, Hook, Move, PR, Snapshot, Watch,
 from athena.caps.dash.view import build
 
 from test_dash_view import FIXTURE_NOW, DashCase, between, find, render, write
+from test_dash_view import queued as items_queued
 
 KEY = "acme/web#20"
 URL = "https://github.com/acme/web/pull/20"
@@ -87,6 +88,30 @@ class A156(DashCase):
         self.assertEqual(code, 202, out)
 
 
+    def test_a_carried_send_button_is_taken_when_its_pr_has_a_row_of_its_own(self):
+        """Approved and green, not posted: the PR's own Needs you row offers Merge and Auto-merge, the item on it Review + post too,
+        and a click on that is taken, though the PR's own row does not show it."""
+        d = self.dir()
+        write(d / state.ASKS, '{"next": 2, "items": [{"id": "a1", "kind": "request", "text": "Session protections: send #20", '
+                              '"name": "Session protections", "next": "you", "pr": "acme/web#20", '
+                              '"need": "Click Review + post and Auto-merge on #20", '
+                              f'"created": {FIXTURE_NOW - 600}, "updated": {FIXTURE_NOW - 600}, "log": []}}]}}')
+        write(d / state.WATCH, f'{{"ts": {FIXTURE_NOW}, "workers": {{}}, "prs": {{"acme/web#20": {{"number": 20, "url": "{URL}", '
+                               '"state": "OPEN", "title": "session protections", "head": "e9114430d467", "checks": "success", '
+                               '"review": "APPROVED", "reviews": {"oprtz": "APPROVED"}, "auto_merge": false, '
+                               '"move": {"kind": "approved", "label": "approved · your go to merge", "needs": true, '
+                               '"human_merge": false}}}}')
+        self.open_prs_on(d, "{}\n")
+        srv, base = self.start(d)
+        _, v, _ = srv.snapshot()
+        self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "open-pr go auto-merge discuss reply", "the PR's own row is as it was")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "review-post open-pr go auto-merge done reply")
+        code, out = self.post(srv, base, '{"item": "pr:acme/web#20", "option": "review-post"}')
+        self.assertEqual(code, 202, out)
+        got = items_queued(d)
+        self.assertTrue(len(got) == 1 and got[0].item == "pr:acme/web#20" and got[0].option == "review-post", got)
+
+
 class EveryKind(DashCase):
     def test_decision_result_and_promise_items_carry_them_too(self):
         for kind, own in (("decision", "snooze reply"), ("result", "done snooze reply"), ("promise", "done reply")):
@@ -108,9 +133,19 @@ class WhichButtons(DashCase):
         v = build(followed_snapshot(ask(need="Click Request reviewers on #20"), p, posted={KEY: FIXTURE_NOW - 600}), FIXTURE_NOW, "acme")
         self.assertEqual(self.row_pills(v, "ask-a1"), "request-review auto-merge done reply")
         # The same while its checks run and it is in flight: posted, nobody asked.
-        p = a156_pr(review="", reviews={})
+        p = a156_pr(review="REVIEW_REQUIRED", reviews={})
         v = build(followed_snapshot(ask(need="Click Request reviewers on #20"), p, posted={KEY: FIXTURE_NOW - 600}), FIXTURE_NOW, "acme")
         self.assertEqual(self.row_pills(v, "ask-a1"), "request-review auto-merge done reply")
+        # One that needs no review is never offered it.
+        p = a156_pr(review="", reviews={})
+        v = build(followed_snapshot(ask(need="x"), p, posted={KEY: FIXTURE_NOW - 600}), FIXTURE_NOW, "acme")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "auto-merge done reply")
+
+    def test_athenas_gate_holds_them_while_its_worker_works_or_hq_reviews(self):
+        for kind in ("working", "reviewing"):
+            with self.subTest(kind):
+                p = a156_pr(checks="success", move=Move(label=kind, kind=kind, athena_merges=True))
+                self.assertEqual(self.row_pills(build(followed_snapshot(ask(), p), FIXTURE_NOW, "acme"), "ask-a1"), "done reply")
 
     def test_reviewed_but_not_posted_offers_review_post(self):
         v = build(followed_snapshot(ask(), a156_pr(auto_merge=True, move=Move(label="approved · auto-merge on", kind="queued",
@@ -206,6 +241,7 @@ class NeedNamesAButton(Case):
     def test_a_need_naming_no_button_or_an_item_with_no_pr_is_taken(self):
         self.watch(self.HUMAN)
         items.add("Ship it", next_="you", pr=KEY, need="Merge it on GitHub once Itay agrees")
+        items.add("Ship it", next_="you", pr=KEY, need="Approved: Merge it on GitHub")
         items.add("Ship it", next_="you", need="Click Auto-merge on the PR Itay sends")
 
     def test_edit_is_checked_too_and_a_refused_edit_saves_nothing(self):
@@ -218,6 +254,14 @@ class NeedNamesAButton(Case):
         self.watch(self.PENDING)
         items.edit(item["id"], need="Click Auto-merge on #20")
         self.assertEqual(items.load()["items"][0]["need"], "Click Auto-merge on #20")
+        # A snoozed item is checked as the edit saves it: awake.
+        data = items.load()
+        data["items"][0]["snooze"] = 4102444800
+        items.save(data)
+        self.watch(self.HUMAN)
+        with self.assertRaises(UserError):
+            items.edit(item["id"], need="Click Auto-merge on #20 now")
+        self.watch(self.PENDING)
         # A --pr moved to a PR whose row lacks it is refused as well.
         with self.assertRaises(UserError):
             items.edit(item["id"], pr="acme/web#99")

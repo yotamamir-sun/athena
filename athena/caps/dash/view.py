@@ -338,9 +338,21 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
                 v.actionable[it.actions.item] = it.actions
     for key, acts in v.replies.items():
         v.actionable.setdefault(key, acts)  # one shown on a worker's row, or snoozed: its full view and its ticket still reply
-    for it in v.needs_you + v.ready:  # a PR with a row of its own answers by that row's buttons, the same as these
-        if it.carried is not None:
-            v.actionable.setdefault(it.carried.item, it.carried)
+    for it in v.needs_you + v.ready:  # a PR with a row of its own answers by that row's buttons, and by the send buttons an item
+        c = it.carried                 # on it carries beside them (send_buttons), so a click on either is taken
+        if c is None:
+            continue
+        have = v.actionable.get(c.item)
+        if have is None:
+            v.actionable[c.item] = c
+            continue
+        extra = [attr for attr in BUTTONS.values() if getattr(c, attr) and not getattr(have, attr)]
+        if extra:
+            have = replace(have)  # a copy: the PR's own row keeps its own buttons
+            for attr in extra:
+                setattr(have, attr, True)
+            have.head = have.head or c.head
+            v.actionable[c.item] = have
     return v
 
 
@@ -669,14 +681,15 @@ def pr_actions(it: Item, m, open_prs: bool, posted=None) -> Actions:
     return a
 
 
-# A PR in one of these moves has nothing to send: its checks fail or changes were asked (fix it first), it is a draft, already set to
-# merge (in a queue or auto-merge on), or done.
-SEND_NEVER = {"failing", "changes", "queued", "draft", "merged", "closed"}
+# A PR in one of these moves has nothing to send: its checks fail or changes were asked (fix it first), it is a draft, its live
+# worker has not reported DONE or HQ's review has not passed (athena's gate), it is already set to merge (in a queue or auto-merge
+# on), or done.
+SEND_NEVER = {"failing", "changes", "queued", "draft", "working", "reviewing", "merged", "closed"}
 
 
 def send_buttons(a: Actions, p: PR, open_prs: bool, posted=None):
     """The send buttons an item on PR p carries by the PR's own state, beside its row's: Review + post while it is not posted in
-    #open-prs (where a channel is set), Request reviewers while nobody is asked and nobody approved (once posted, or with no channel),
+    #open-prs (where a channel is set), Request reviewers while it needs a review and nobody is asked (once posted, or with no channel),
     and Auto-merge while it is off where athena merges. Merge and Re-check stay its row's, as its move says: the merge rules hold."""
     m = p.move
     if m is None or p.state != "OPEN" or p.draft or p.queued or m.kind in SEND_NEVER or p.checks == "failure" or \
@@ -685,7 +698,7 @@ def send_buttons(a: Actions, p: PR, open_prs: bool, posted=None):
     done_post = pr_key(p.url) in (posted or {})
     if open_prs and not done_post:
         a.review_post = True
-    elif not p.requested and p.review != "APPROVED" and (done_post or not open_prs and m.kind != "awaiting"):
+    elif not p.requested and p.review == "REVIEW_REQUIRED" and (done_post or not open_prs and m.kind != "awaiting"):
         a.request_review = True  # with no channel, an awaiting move with nobody asked was posted already (prs.move)
     if can_auto_merge(p, m):
         a.auto_merge, a.head = True, p.head
@@ -697,12 +710,13 @@ def send_buttons(a: Actions, p: PR, open_prs: bool, posted=None):
 BUTTON_ATTRS = {"Review + post": "review_post", "Request reviewers": "request_review", "Auto-merge": "auto_merge", "Merge": "go",
                 "Re-check": "recheck"}
 _NAMED = re.compile(r"Review \+ post|Request reviewers|Auto-merge|Re-check|(?<![\w-])Merge\b")
-_SENTENCE_START = re.compile(r"(^|[.!?]\s+)$")
+_SENTENCE_START = re.compile(r"(^|[.!?:;]\s+)$")
 
 
 def buttons_named(text: str) -> List[str]:
     """The PR buttons a need names, as the dash labels them, each once. Case is kept, and a Merge that starts a sentence is the verb,
-    not the button: "Merge it on GitHub" and "merge when green" name none, "Approved: click Merge" does."""
+    not the button: "Merge it on GitHub", "Approved: Merge it on GitHub" and "merge when green" name none, "Approved: click Merge"
+    does."""
     text = text or ""
     return list(dict.fromkeys(m.group(0) for m in _NAMED.finditer(text)
                               if m.group(0) != "Merge" or not _SENTENCE_START.search(text[:m.start()])))
@@ -719,9 +733,36 @@ def unoffered(s: Snapshot, a: Ask, now: float) -> List[Tuple[str, str]]:
     if row is None:
         return []
     c = row.carried
-    p = pr_index(s).get(a.pr.lower())
-    return [(b, why_no_button(b, a.pr.lower(), p, v.open_prs, v.posted)) for b in named
+    key = a.pr.lower()
+    p = pr_index(s).get(key)
+    held = held_why(v, key) if p is not None else ended_why(s, key)
+    return [(b, held or why_no_button(b, key, p, v.open_prs, v.posted)) for b in named
             if c is None or not getattr(c, BUTTON_ATTRS[b])]
+
+
+def held_why(v: View, key: str) -> str:
+    """Why the view holds PR key's row back, so an item on it carries nothing (place_items' held): stacked on an open PR, or
+    dismissed from Awaiting review. "" when it has a row whose buttons an item carries."""
+    if any(it.actions is not None and it.actions.item == PILL_ITEM + key and it.actions.for_pr for it in v.needs_you + v.awaiting):
+        return ""
+    shown, rows = {id(it) for it in v.awaiting}, {id(it) for it in v.awaiting_rows}
+    for it in v.needs_you + v.in_progress + v.awaiting_rows:
+        if it.raw_pr is None or pr_key(it.raw_pr.url) != key:
+            continue
+        if it.waits_on:
+            return f"it is stacked on {it.waits_on}, still open: an item on it carries none of its buttons until that merges"
+        if id(it) in rows and id(it) not in shown:
+            return "it was dismissed from Awaiting review: an item on it carries none of its buttons until its state changes"
+    return ""
+
+
+def ended_why(s: Snapshot, key: str) -> str:
+    """A PR the watch last saw merged or closed, said so; "" for one it does not know."""
+    if key in merged_prs(s):
+        return f"{key} is merged"
+    if key in closed_prs(s):
+        return f"{key} is closed"
+    return ""
 
 
 def why_no_button(label: str, key: str, p, open_prs: bool, posted) -> str:
@@ -746,6 +787,8 @@ def why_no_button(label: str, key: str, p, open_prs: bool, posted) -> str:
         return "changes were requested: there is nothing to send until they are made"
     if p.queued or m.kind == "queued":
         return f"it is set to merge already: {m.label}"
+    if m.kind in ("working", "reviewing"):
+        return f"its worker has not reported DONE or your review has not passed: {m.label}"
     if label == "Auto-merge":
         return "auto-merge is on already" if p.auto_merge else "the watch has no head for it yet"
     done_post = key in (posted or {})
@@ -757,6 +800,8 @@ def why_no_button(label: str, key: str, p, open_prs: bool, posted) -> str:
         return "reviewers are requested already: " + ", ".join(p.requested)
     if p.review == "APPROVED":
         return "it is approved already"
+    if p.review != "REVIEW_REQUIRED":
+        return "it needs no review"
     if open_prs and not done_post:
         return "it is not posted in #open-prs yet: its button is Review + post, which requests the reviewers too"
     return f"its state now: {m.label}"
