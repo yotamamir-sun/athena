@@ -105,7 +105,7 @@ def _tool(program, args) -> tuple:
 def _script(name, extra) -> tuple:
     if not SCRIPTS.match(name or ""):
         return False, ""
-    whole = TESTS.match(name) and not _paths(extra, VITEST_VALUES | JEST_VALUES)
+    whole = TESTS.match(name) and not _paths(extra, VITEST_VALUES | JEST_VALUES | RUNNER_VALUES)  # `test --filter x` names no path
     return True, f"the `{name}` script with no test paths runs the package's whole suite" if whole else ""
 
 

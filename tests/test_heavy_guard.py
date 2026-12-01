@@ -25,6 +25,7 @@ REFUSED = [
     "pnpm test",
     "athena heavy -- pnpm test",  # the package's whole suite
     "athena heavy -- pnpm --filter dashboard test",
+    "athena heavy -- pnpm test --filter dashboard",
     "athena heavy -- pnpm -r build",  # every package
     "athena heavy -- pnpm -r exec tsc --noEmit",
     "cd x && pnpm build",
