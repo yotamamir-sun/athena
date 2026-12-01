@@ -20,6 +20,9 @@ DEFAULTS = {
     "slack_claude_user": None,
     "open_prs_channel": None,
     "ci_repos": [],
+    # owner/repo slugs whose bot merge queue (merge-queue.ops.sun.security) the watch follows: a followed PR it drops is told as
+    # `left queue`, and requeued by itself after a flake (docs/watch.md). [] turns it off.
+    "queue_repos": ["sun-security/platform"],
     "watch_main_moved": "conflicts",
     "hq_allow": [],
     "hq_skip_permissions": False,

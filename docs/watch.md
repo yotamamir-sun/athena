@@ -2,7 +2,7 @@
 
 `athena watch` is the long-running loop that turns state changes into lines and wakes HQ for the ones that matter
 (`athena/caps/watch.py`; HQ's side is the line table in `plugin/skills/athena/SKILL.md` §3). This page covers
-acting when the human closes a worker's window in Rex, the AI reviewers' threads on followed PRs, the CI doorbell on main, lines
+acting when the human closes a worker's window in Rex, the AI reviewers' threads on followed PRs, PRs the merge queue drops, the CI doorbell on main, lines
 held while HQ is busy, and how the Slack doorbell reads a conversation.
 
 ## A worker's window closed in Rex
@@ -79,6 +79,45 @@ Lines, as wakes:
 
 Each line carries the new thread ids as its key, so two new threads within ten minutes both ring. A bot's top-level comment or review
 body alone is still not sent: the quiet line `<w> bot comments #<n>` goes to `logs/watch-suppressed.log` with its reason.
+
+## A followed PR the merge queue drops
+
+The bot merge queue (merge-queue.ops.sun.security) drops a PR when a required check fails on its rebase, when the rebase conflicts,
+or for another reason, and then waits for a new push or a press of Requeue on its page. Nothing put a dropped PR back before: #11933
+sat out of the queue with every later head green. The watch now notices a drop on any open PR athena follows (a live worker's, a
+stacked one, a retired worker's while open) in the repos of config `queue_repos` (default `["sun-security/platform"]`, `[]` turns it
+off), and requeues it by itself when the drop was a flake (`queue_drops` in `athena/caps/follow.py`).
+
+**How it reads a drop.** Each follow fetch (every two minutes) looks at the `merge-queue` commit status on the PR's head, which goes
+pending with `Left the merge queue: <reason>`. gh's `statusCheckRollup` leaves the description out, so the REST combined status
+(`repos/<owner/repo>/commits/<head>/status`) is read, once each time the status changes. Before a drop counts, `compare/<base>...<head>`
+must show the head is not on its base (`ahead_by` above 0): the queue can merge a PR and GitHub still show it Closed. A merged PR, one
+still in the queue or not yet queued, and a closed one are never told.
+
+**What it does.** For a drop because `a required check failed` on a PR approved with auto-merge on, it runs the pr-ci skill's one-shot
+verdict on the same head (`python3 ~/.claude/skills/pr-ci/pr_ci.py <n> --repo <owner/repo> --sha <head>`). `READY` means the failure
+was on the queue's rebase and the head is green: it presses Requeue with `pr_ci.py <n> --repo <owner/repo> --requeue`, at most twice
+per head (`QUEUE_REQUEUES`). `PENDING` waits and asks again each fetch. The script is run by the watch's own process (the `athena
+watch` service, on its follow fetch's thread), not by a Claude, so no Claude permission applies to it. Each drop, requeue count and
+head is kept in `run/requeues.json`, written again right after each requeue so a restart never presses twice; a new head starts its
+own count. The watch never pushes, reruns, merges or touches auto-merge.
+
+Lines, `<who>` being the live worker or, with none, `<owner/repo>#<n>`:
+
+- `<who> left queue #<n>: requeued 1 of 2` (or `2 of 2`), routine: in the watch log, not sent to HQ. The pr-ci output goes to
+  `logs/watch-suppressed.log`.
+- `<who> left queue #<n>: required check failed · waiting for green`, routine: the head's checks are still running.
+- `<who> left queue #<n>: <why>`, a wake, once per drop, for every drop that is not a flake it can requeue:
+  - `conflict`: the queue said conflict, or pr-ci says the head is `DIRTY`. Rebase, never requeue.
+  - `another reason`: any other drop (a stall, say); the queue's own text is in the suppressed log, never in the line.
+  - `required check failed · still failing`: pr-ci says `FAILING` on the head: a real failure, or a flake to rerun first.
+  - `required check failed · dropped again after 2 requeues`: a third drop on the same head.
+  - `required check failed · not green after an hour`: the head did not turn `READY` within an hour (`QUEUE_WAIT`), or pr-ci
+    could not be run all that time.
+  - `required check failed · not set to merge`: the PR is not approved with auto-merge on, so it is not the watch's to put back.
+  - `required check failed · pr-ci <VERDICT>`: any other verdict (`NO-CHECKS`, `UNKNOWN-EXTERNAL`, `STALLED`).
+  - `requeue failed` (`· not blocked`, `· not registered`, `· queue page unreachable`): `--requeue` exited 9 (`REQUEUE-FAILED`)
+    or did not finish. The page is VPN-only: unreachable means reconnect Netbird. Its full output is in the suppressed log.
 
 ## The CI doorbell on main: only our own commits
 

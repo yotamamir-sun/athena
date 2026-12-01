@@ -10,6 +10,8 @@ Lines, as the old athena wrote them:
     <repo> main moved <old>..<new>                       told by config watch_main_moved: never, conflicts (default), active, always
     <w> bot threads +<n> #<pr>                           new unresolved review threads a bot started on a live worker's PR
     <owner/repo>#<pr> bot threads +<n>                   the same on a followed PR no live worker owns (stacked, a retired worker's)
+    <w|owner/repo#pr> left queue #<pr>: <why>            the bot merge queue dropped a followed PR (config queue_repos): a wake,
+                                                         or routine when it was requeued by itself after a flake (queue_drops)
 """
 import json
 import os
@@ -18,7 +20,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from athena.kernel import caps, config, gitops, ledger, store
+from athena.kernel import caps, config, gitops, ledger, store, world
 
 SUMMARY = "follow stacks, retired workers' PRs, review requests, CI on main and main moving"
 FETCH_EVERY = 120
@@ -479,8 +481,10 @@ def fetch(ctx, rows, pr_of, prev, suppress) -> tuple:
             mains[repo] = sha
     for text in ci_failures(prs, ci_targets(sorted(repos)), suppress):
         lines.append(Line(text, "routine" if " main ci recovered " in text else "wake"))
-    bots, bot_lines = bot_threads(prs, _open_followed(pr_of, followed), prev.get("bot_threads") or {}, time.time())
+    targets = _open_followed(pr_of, followed)
+    bots, bot_lines = bot_threads(prs, targets, prev.get("bot_threads") or {}, time.time())
     lines += bot_lines
+    lines += queue_drops(prs, targets, store.read_dict(_queue_file()), time.time(), suppress)[1]
     return {"ts": time.time(), "stacks": stacks, "prs": followed, "review_requests": asking, "mains": mains, "bot_threads": bots}, lines
 
 
@@ -528,6 +532,165 @@ def bot_threads(prs, targets, last, now) -> tuple:
             lines.append(Line(text, "wake", worker or "", ",".join(new) or f"remind {review.get('at')}"))
         out[key] = entry
     return out, lines
+
+
+QUEUE_REQUEUES = 2  # automatic requeues per head; a drop after them wakes HQ
+QUEUE_WAIT = 3600  # a flake drop whose head is still not green this long after it was seen wakes HQ
+PR_CI = "~/.claude/skills/pr-ci/pr_ci.py"
+PR_CI_TIMEOUT = 180
+REQUEUE_TIMEOUT = 300  # the script tries the VPN-only queue page three times, with pauses
+PR_CI_VERDICTS = {0: "READY", 1: "FAILING", 2: "DIRTY", 3: "NO-CHECKS", 4: "UNKNOWN-EXTERNAL", 5: "CLOSED", 8: "STALLED",
+                  10: "PENDING"}
+_LEFT = re.compile(r"^\s*left the merge queue\b\s*:?\s*(.*)$", re.I | re.S)
+
+
+def _queue_file():
+    return store.path("run", "requeues.json")
+
+
+def queue_repos() -> set:
+    repos = config.get("queue_repos")
+    return {str(r).lower() for r in repos if is_slug(r)} if isinstance(repos, list) else set()
+
+
+def queue_left(prs, slug, head) -> tuple:
+    """(why the queue dropped this head, when it said so) from its `merge-queue` commit status; (None, at) while it says anything else.
+    gh's rollup leaves a status's description out, so this is the REST combined status. Raises prs.GhError or ValueError."""
+    found = json.loads(prs.gh("api", f"repos/{slug}/commits/{head}/status") or "null")
+    for status in (found or {}).get("statuses") or []:
+        if prs._QUEUE_CHECK.match(str(status.get("context") or "")):
+            left = _LEFT.match(str(status.get("description") or ""))
+            return (left[1].strip() or "no reason given") if left else None, str(status.get("created_at") or "")
+    return None, ""
+
+
+def landed(prs, slug, base, head) -> bool:
+    """Every commit of the head is on the base already: the queue merged it, though GitHub may show the PR Closed."""
+    found = json.loads(prs.gh("api", f"repos/{slug}/compare/{base}...{head}") or "null")
+    return isinstance(found, dict) and found.get("ahead_by") == 0
+
+
+def pr_ci(*args, timeout) -> tuple:
+    """(exit code, output) of the pr-ci skill's script. The watch's own process runs it, on this fetch's thread: no Claude does."""
+    proc = world.run("python3", os.path.expanduser(PR_CI), *args, timeout=timeout)
+    return proc.returncode, f"{proc.stdout or ''}{proc.stderr or ''}"
+
+
+def _why_left(reason) -> str:
+    text = str(reason).lower()
+    if "conflict" in text:
+        return "conflict"
+    return "required check failed" if "required check failed" in text else "another reason"
+
+
+def _why_requeue_failed(said) -> str:
+    text = str(said).lower()
+    if "no requeue button" in text:
+        return "requeue failed · not blocked"
+    if "does not show the request" in text:
+        return "requeue failed · not registered"
+    if "vpn" in text or "netbird" in text:
+        return "requeue failed · queue page unreachable"
+    return "requeue failed"
+
+
+def queue_drops(prs, targets, last, now, suppress) -> tuple:
+    """Followed open PRs in config `queue_repos` that the bot merge queue dropped, by its `merge-queue` status: ({key: entry}, lines).
+    A drop because a required check failed, on a PR approved with auto-merge on, whose same head pr-ci now calls READY, is requeued
+    (`pr_ci.py <n> --requeue`), at most QUEUE_REQUEUES times per head, as a routine line; every other drop wakes HQ once with
+    `<w|owner/repo#n> left queue #<n>: <why>`, in words from a fixed set (the queue's own text goes to the suppressed log). A head
+    already on its base was merged, not dropped. Kept in run/requeues.json, written again right after each requeue."""
+    from athena.caps.watch import Line
+    repos, state, lines = queue_repos(), {}, []
+
+    def save():
+        store.write_json(_queue_file(), state)
+
+    for key, p, worker, _ in targets:
+        slug, _, number = key.rpartition("#")
+        if slug.lower() not in repos:
+            continue
+        head, check = str(p.get("head") or ""), p.get("queue") if isinstance(p.get("queue"), dict) else {}
+        before = last.get(key) if isinstance(last.get(key), dict) else {}
+        entry = state[key] = dict(before) if before.get("head") == head else {"head": head, "requeues": 0}
+        if not head or not check or check.get("state") == "SUCCESS":
+            continue
+        try:
+            if not check.get("at") or entry.get("seen") != check.get("at"):
+                reason, at = queue_left(prs, slug, head)
+                entry.update(seen=check.get("at"), left=reason, left_at=at)
+            if not entry.get("left"):
+                continue
+            drop = entry.get("left_at") or entry.get("seen") or "?"
+            if entry.get("drop") != drop:
+                base = p.get("base") or "main"
+                if landed(prs, slug, base, head):
+                    suppress(f"{key} left queue, its head on {base}", "landed: merged, not dropped")
+                    entry["left"] = None
+                    continue
+                entry.update(drop=drop, step="new", since=now)
+            if entry.get("step") in ("requeued", "told"):
+                continue
+            lines.extend(_queue_step(prs, entry, key, int(number), worker, p, now, save, suppress))
+        except Exception as exc:  # one PR GitHub or pr-ci cannot say about keeps what it had, and is asked again next fetch
+            state[key] = before
+            suppress(f"{key} queue drop not read", f"{type(exc).__name__}: {exc}"[:200])
+    save()
+    return state, [Line(text, kind, worker or "", lid) for text, kind, worker, lid in lines]
+
+
+def _queue_step(prs, entry, key, number, worker, p, now, save, suppress) -> list:
+    """What one open drop comes to this fetch: lines as (text, kind, worker, key). Sets entry["step"]: told, requeued or waiting."""
+    who, slug = worker or key, key.rpartition("#")[0]
+
+    def line(why, kind="wake"):
+        if kind == "wake":
+            entry["step"] = "told"
+        return [(f"{who} left queue #{number}: {why}", kind, worker, f"{entry.get('drop')} {why}")]
+
+    why = _why_left(entry["left"])
+    if why != "required check failed":
+        suppress(f"{key} left the queue", str(entry["left"])[:200])
+        return line(why)
+    if not (p.get("review") == "APPROVED" and p.get("auto_merge")):
+        return line("required check failed · not set to merge")
+    if int(entry.get("requeues") or 0) >= QUEUE_REQUEUES:
+        return line(f"required check failed · dropped again after {QUEUE_REQUEUES} requeues")
+    try:
+        code, said = pr_ci(str(number), "--repo", slug, "--sha", entry["head"], timeout=PR_CI_TIMEOUT)
+    except Exception as exc:  # the door shut, no python3, a timeout: asked again next fetch, and an hour of it wakes HQ
+        suppress(f"{key} pr-ci not run", f"{type(exc).__name__}: {exc}"[:200])
+        code = None
+    verdict = PR_CI_VERDICTS.get(code) if code is not None else "PENDING"
+    if verdict == "READY":
+        try:
+            code, said = pr_ci(str(number), "--repo", slug, "--requeue", timeout=REQUEUE_TIMEOUT)
+        except Exception as exc:
+            code, said = None, f"{type(exc).__name__}: {exc}"
+        if code != 0:
+            suppress(f"{key} requeue failed", said.replace("\n", " ")[:300])
+            return line(_why_requeue_failed(said))
+        entry["requeues"] = int(entry.get("requeues") or 0) + 1
+        entry["step"] = "requeued"
+        save()
+        suppress(f"{key} requeued", said.replace("\n", " ")[:300])
+        return line(f"requeued {entry['requeues']} of {QUEUE_REQUEUES}", "routine")
+    if verdict == "FAILING":
+        return line("required check failed · still failing")
+    if verdict == "DIRTY":
+        return line("conflict")
+    if verdict == "CLOSED":
+        entry["step"] = "told"
+        suppress(f"{key} left queue, pr-ci says CLOSED", "merged or closed: the pr line tells it")
+        return []
+    if verdict == "PENDING":
+        if now - float(entry.get("since") or now) >= QUEUE_WAIT:
+            return line("required check failed · not green after an hour")
+        if entry.get("step") == "new":
+            entry["step"] = "waiting"
+            return line("required check failed · waiting for green", "routine")
+        return []
+    return line(f"required check failed · pr-ci {verdict or 'failed'}")
 
 
 def _slug_of(repo):
