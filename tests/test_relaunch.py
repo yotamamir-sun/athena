@@ -169,7 +169,33 @@ class RelaunchCase(Case):
         return code, out.getvalue()
 
 
+def _strip_heavy_guard(name):
+    """Settings as a worker spawned before the heavy guard has them."""
+    import json as _json
+    path = store.path("settings", f"{name}.json")
+    settings = _json.loads(path.read_text())
+    settings["hooks"]["PreToolUse"] = [e for e in settings["hooks"]["PreToolUse"] if not caps.get("heavy")._is_guard(e)]
+    path.write_text(_json.dumps(settings))
+
+
+def _guarded(name) -> bool:
+    import json as _json
+    path = store.path("settings", f"{name}.json")
+    return any(caps.get("heavy")._is_guard(e) for e in _json.loads(path.read_text())["hooks"]["PreToolUse"])
+
+
 class WorkerTests(RelaunchCase):
+    def test_an_older_worker_comes_back_with_the_heavy_guard_in_its_settings(self):
+        self.fleet()
+        _strip_heavy_guard("w1")
+        self.assertFalse(_guarded("w1"))
+        code, out = self.run_cli("w1")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(_guarded("w1"), "the settings its relaunch starts it on have the guard")
+        hq_settings = store.path("settings", "hq-rex.json")
+        if hq_settings.exists():
+            self.assertNotIn(" hook heavy", hq_settings.read_text(), "HQ is never guarded")
+
     def test_a_worker_comes_back_on_its_conversation_in_its_own_window_and_the_ledger_follows(self):
         self.fleet()
         old = self.places["w1"]

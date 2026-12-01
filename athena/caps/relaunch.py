@@ -125,6 +125,17 @@ def _resumed_script(target, session) -> str:
         raise Fail(f"its launch script isn't its Claude's launch: {exc}")
 
 
+def _guard(name):
+    """The heavy guard added to an older worker's settings, which its relaunch starts it on (heavy.py). A file it can't write is left:
+    the relaunch is the point, and the worker comes back as it was."""
+    heavy = caps.get("heavy")
+    try:
+        if heavy:
+            heavy.guard_settings(name)
+    except OSError:
+        pass
+
+
 def stuck_on_relay(backend, record) -> bool:
     """Working, and the bottom of its screen says it is retrying a connection that is refused: the relay it was started on is gone."""
     try:
@@ -444,6 +455,8 @@ def relaunch(ctx, target, if_idle=False) -> Outcome:
             if not got:
                 raise Skip("another relaunch or rotation of it is running")
             cut = _wait_quiet(backend, record, if_idle)
+            if target.kind is plan.Kind.WORKER:
+                _guard(target.name)
             path = plan.launch_script(target.name)
             store.write_text(path, text, mode=0o700)  # the same launch, resuming the conversation it is on: harmless if it stays
             try:

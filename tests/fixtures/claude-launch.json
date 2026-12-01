@@ -63,6 +63,16 @@
       }
      ],
      "matcher": "Bash"
+    },
+    {
+     "hooks": [
+      {
+       "command": "\"<root>/bin/athena\" hook heavy",
+       "timeout": 5,
+       "type": "command"
+      }
+     ],
+     "matcher": "Bash"
     }
    ],
    "SessionEnd": [

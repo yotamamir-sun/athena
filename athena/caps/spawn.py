@@ -68,6 +68,9 @@ def settings_for(name, brief, gate=True, ultracode=False, workflow_size=None, re
     hooks = caps.get("hooks")
     settings = {"env": env, "crossSessionInbound": "accept", "remoteControlAtStartup": False,
                 "enabledPlugins": dict(OLD_PLUGIN_OFF), "hooks": hooks.settings_block() if hooks else {}}
+    heavy = caps.get("heavy")  # the heavy guard: workers alone, never HQ
+    if heavy:
+        heavy.add_guard(settings)
     profiles = caps.get("profiles")
     if profiles:
         settings["permissions"] = profiles.permissions("worker")
