@@ -184,7 +184,7 @@ const undo = toast.querySelector(".undo");
 let toastTimer = 0;
 let last = null; // {seq, item} of the answer the toast can undo; seq 0 for a PR dismissed from Awaiting review
 
-function say(text, undoable) {
+function say(text, undoable, ms = 5000) {
   toastText.textContent = text;
   undo.hidden = !undoable;
   undo.disabled = true; // until the server gives the answer its seq
@@ -196,7 +196,7 @@ function say(text, undoable) {
   toastTimer = setTimeout(() => {
     toast.hidden = true;
     last = null;
-  }, 5000);
+  }, ms);
 }
 
 // hides: the answer takes its item off the page. "Don't ask me this again", ticked in a full view, rides
@@ -213,16 +213,16 @@ function answer(acts, body, text, hides = acts.hasAttribute("data-hides")) {
     answered.add(item);
     collapse(row);
   }
-  say(text, true);
   last = null;
   post({ item, ...body })
     .then(({ seq }) => {
+      say(text, true); // only once athena has it: a refused answer never shows as sent
       last = { seq, item };
       undo.disabled = false;
     })
     .catch((err) => {
       answered.delete(item);
-      say("Not sent: " + err.message, false);
+      say("Not sent: " + err.message, false, 15000); // the reason stays up long enough to read
       if (row) render(held ?? shown); // bring the row back
     });
 }

@@ -716,7 +716,7 @@ class Kinds(DashCase):
             ("approved", False, "open-pr discuss reply"),  # a human-merge repo: the human merges on GitHub
             ("approved", True, "open-pr go auto-merge discuss reply"),
             ("mergeable", False, "open-pr discuss reply"),
-            ("mergeable", True, "open-pr go discuss reply"),
+            ("mergeable", True, "open-pr go auto-merge discuss reply"),  # "your go to merge": as approved, Auto-merge too
             ("changes", False, "open-pr discuss reply"),
             ("changes", True, "open-pr discuss reply"),  # Merge is for a PR that is ready, nothing else
         ]:
@@ -774,10 +774,10 @@ class Kinds(DashCase):
         self.assertEqual(self.row_pills(v, "pr-acme-web-20"), "open-pr discuss reply", "a second go is offered")
         self.assertEqual(find(v.needs_you, "web").sent, "merge go sent")
         # Past STUCK_AFTER it is offered again.
-        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW + view.STUCK_AFTER, "acme"), "pr-acme-web-20"), "open-pr go discuss reply", "stuck")
+        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW + view.STUCK_AFTER, "acme"), "pr-acme-web-20"), "open-pr go auto-merge discuss reply", "stuck")
         # A Discuss waiting does not hold the buttons back.
         s.actions[0].option, s.actions[0].discuss = "", True
-        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW, "acme"), "pr-acme-web-20"), "open-pr go discuss reply", "discuss queued")
+        self.assertEqual(self.row_pills(build(s, FIXTURE_NOW, "acme"), "pr-acme-web-20"), "open-pr go auto-merge discuss reply", "discuss queued")
 
     def test_a_kind_action_reaches_the_queue(self):
         d = self.copy_fixture()
@@ -831,7 +831,7 @@ class Kinds(DashCase):
         write(d / state.WATCH, f'{{"ts": {FIXTURE_NOW}, "workers": {{}}, "prs": {{{prs}}}}}')
         v = build(state.Store(d).load(), FIXTURE_NOW, "acme")
         for id_, want in {
-            "pr-acme-api-1": "open-pr go discuss reply",  # athena merges on the human's go
+            "pr-acme-api-1": "open-pr go auto-merge discuss reply",  # athena merges on the human's go
             "pr-acme-api-2": "open-pr discuss reply",  # in human_merge_repos: the human merges on GitHub
             "pr-acme-api-3": "open-pr discuss reply",  # a watch.json from before the field: never a Merge
         }.items():
@@ -1329,6 +1329,25 @@ class NeededFromYou(DashCase):
         self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done reply")
         self.assertTrue(v.actionable["pr:acme/web#20"].allows("auto-merge"))
 
+    def test_a_finished_workers_ready_pr_offers_auto_merge_on_every_row(self):
+        """sun-security/platform#12062's shape: a live worker reported DONE on a green PR, auto-merge off, in a repo athena merges,
+        ready either way GitHub reads it ("approved" or "your go to merge"). Its worker row and the item that names it with --pr
+        both offer Auto-merge at its head, beside Merge."""
+        for label, kind in (("approved · your go to merge", "approved"), ("your go to merge", "mergeable")):
+            with self.subTest(kind=kind):
+                p = self.approved()
+                p.head, p.move = "d3644637a1b3", Move(label=label, kind=kind, needs=True, athena_merges=True)
+                a = item("a1", "request", "you", "PLT-7890 start", "PLT-7890 #20: approved, green", FIXTURE_NOW - 60)
+                a.pr = "acme/web#20"
+                s = Snapshot(asks=[a], workers=[Worker(name="w1", state="live", updated=FIXTURE_NOW)], hooks={"w1": Hook(state="done")},
+                             watch=Watch(ts=FIXTURE_NOW, workers={"w1": WatchWorker(pr=p)}))
+                v = build(s, FIXTURE_NOW, "acme")
+                self.assertIn("go auto-merge", self.row_pills(v, "w-w1"), "the worker row")
+                self.assertEqual(self.row_pills(v, "ask-a1"), "open-pr go auto-merge done reply", "the item carrying it")
+                html = render(v)
+                for row in ("w-w1", "ask-a1"):
+                    self.assertIn('data-option="auto-merge" data-head="d3644637a1b3"', between(html, f'<li id="{row}"', "</li>"), row)
+
     def test_sent_auto_merge_leaves_the_item_row_saying_so(self):
         a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
         a.pr = "acme/web#20"
@@ -1391,6 +1410,29 @@ class NeededFromYou(DashCase):
         self.assertEqual(code, 202, out)
         got = queued(d)
         self.assertTrue(len(got) == 1 and got[0].item == "pr:acme/web#20" and got[0].text == "rebase it on main first", got)
+
+    def test_every_answer_and_refusal_is_logged_to_stderr(self):
+        """The item's carried Auto-merge queues pr:<key> at its head and says so on stderr; a refused one says why, never a reply's words."""
+        import contextlib
+        import io
+        d = self.dir()
+        write(d / state.ASKS, f'{{"next": 2, "items": [{self.ITEM}]}}')
+        write(d / state.WATCH, f'{{"ts": {FIXTURE_NOW}, "workers": {{}}, "prs": {{{self.PR}}}}}')
+        srv, base = self.start(d)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.post(srv, base, '{"item": "pr:acme/web#20", "option": "auto-merge", "head": "0000000000ab"}')
+            self.assertEqual(code, 409, out)
+            code, out = self.post(srv, base, '{"item": "pr:acme/web#20", "option": "auto-merge", "head": "8d1c2b3a4f5e"}')
+            self.assertEqual(code, 202, out)
+            code, out = self.post(srv, base, '{"item": "a1", "text": "a private reply"}')
+        log = err.getvalue()
+        self.assertIn("answer item=pr:acme/web#20 option=auto-merge head=0000000000ab: refused 409 the PR moved on: look again", log)
+        self.assertIn("answer item=pr:acme/web#20 option=auto-merge head=8d1c2b3a4f5e: queued seq 1", log)
+        self.assertIn("answer item=a1 text=15 chars:", log)
+        self.assertNotIn("a private reply", log)
+        got = queued(d)
+        self.assertTrue(got[0].item == "pr:acme/web#20" and got[0].option == "auto-merge", got)
 
     def test_clicking_it_queues_the_pr_rows_auto_merge_and_the_full_view_shows_both(self):
         d = self.dir()
