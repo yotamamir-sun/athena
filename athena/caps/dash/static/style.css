@@ -114,6 +114,12 @@ ul { list-style: none; margin: 0; padding: 0; }
 .ticket { font-weight: 600; text-decoration: none; letter-spacing: .01em; }
 a.ticket:hover { text-decoration: underline 1px currentColor; }
 .line time { flex: none; margin-left: auto; padding-left: 12px; font-size: 12.5px; color: var(--muted); }
+/* Its tickets and PR, at the line's right beside its age: always shown (the meta line gives way to the pills), each a link
+   to Linear or GitHub that opens a tab of its own and never the row's full view. */
+.line > .refs { flex: none; margin-left: auto; padding-left: 12px; display: inline-flex; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.line > .refs + time { margin-left: 0; }
+.refs a { color: var(--muted); font-weight: 600; text-decoration: none; }
+.refs a:hover, .refs a:focus-visible { color: var(--ink); text-decoration: underline 1px currentColor; }
 .line time.due { color: var(--thread); font-weight: 600; }
 .meta .auto { color: var(--thread); font-weight: 600; }
 /* A row with a full view opens it from anywhere on it (app.js); its name is the link Tab reaches. */

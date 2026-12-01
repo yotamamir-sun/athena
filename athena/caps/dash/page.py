@@ -321,6 +321,7 @@ class Page:
         name = f'<a href="{u(it.href)}">{e(it.lead())}</a>' if it.href else e(it.lead())
         second = it.second()
         line = f'<p class="line"><span class="name">{name}</span>' + (f' <span class="call">{second}</span>' if second else "")
+        line += self.refs(it)
         if it.due:
             line += f'<time class="when due" data-due="{f0(it.due)}" datetime="{iso(it.due)}">{e(self.due(it.due))}</time>'
         elif it.when:
@@ -340,25 +341,22 @@ class Page:
             meta += f'<span class="auto">athena takes the rec at {e(self.at(it.auto_at))}</span>'
         if it.sent:
             meta += f'<span class="sent">{e(it.sent)}</span>'
-        if it.ticket_url:
-            meta += f'<a class="ticket" href="{u(it.ticket_url)}">{e(it.ticket)}</a>'
-        elif it.ticket:
-            meta += f'<span class="ticket">{e(it.ticket)}</span>'
         if it.repo:
             meta += f"<span>{e(it.repo)}</span>"
         if it.agent:
             meta += f'<span class="agent">{e(it.agent)}</span>'
-        if it.pr is not None:
+        if it.pr is not None:  # its number is on the line (refs); here only how it stands
             p = it.pr
-            meta += f'<span class="pr"><a href="{u(p.url)}">{e(p.text)}</a>'
+            state = []
             if p.checks:
-                meta += f' <span class="checks {e(p.checks)}">checks {e(CHECKS.get(p.checks, ""))}</span>'
+                state.append(f'<span class="checks {e(p.checks)}">checks {e(CHECKS.get(p.checks, ""))}</span>')
             if p.review:
-                meta += f" <span>{e(p.review)}</span>"
+                state.append(f"<span>{e(p.review)}</span>")
             if p.stale_since:
-                meta += (f' <span class="stale">as of <time data-ts="{f0(p.stale_since)}" datetime="{iso(p.stale_since)}">'
-                         f"{e(self.ago(p.stale_since))}</time></span>")
-            meta += "</span>"
+                state.append(f'<span class="stale">as of <time data-ts="{f0(p.stale_since)}" datetime="{iso(p.stale_since)}">'
+                             f"{e(self.ago(p.stale_since))}</time></span>")
+            if state:
+                meta += f'<span class="pr">{" ".join(state)}</span>'
         meta += "</p>"
         acts = self.actions(it.actions)
         if it.session:
@@ -370,6 +368,25 @@ class Page:
         return (f'<li id="{e(it.id)}" class="{cls}" data-search="{e(it.search())}"{tickets}>\n'
                 f'<svg class="{icon_cls}" viewBox="-12 -12 24 24" aria-hidden="true"><use href="#i-{e(it.icon)}"/></svg>\n'
                 f'<div class="body">\n{line}\n{need}<div class="{swap}">{meta}{acts}</div>{self.split(it.split)}{detail}\n</div>\n</li>')
+
+    @staticmethod
+    def refs(it) -> str:
+        """A row's tickets and PR on its line, which never gives way to its pills (the meta line does): each a link that opens
+        Linear or GitHub in a tab of its own, which the row's own click (app.js) leaves alone. A ticket with no workspace to link
+        it shows its id alone."""
+        out = []
+        for t, url in it.ticket_links():
+            if url:
+                out.append(f'<a class="ticket" href="{u(url)}" target="_blank" rel="noopener noreferrer" aria-label="Open {e(t)} in Linear">'
+                           f'{e(t)}</a>')
+            else:
+                out.append(f'<span class="ticket">{e(t)}</span>')
+        p = it.line_pr()
+        if p is not None and p.url:
+            num = p.text.split(" ", 1)[0]
+            label = f"Open PR {num} on GitHub" if num.startswith("#") else "Open its PR on GitHub"
+            out.append(f'<a class="pr" href="{u(p.url)}" target="_blank" rel="noopener noreferrer" aria-label="{e(label)}">{e(p.text)}</a>')
+        return f'<span class="refs">{"".join(out)}</span>' if out else ""
 
     def split(self, parts) -> str:
         """An Awaiting review row's status split: each part a check (done), a clock (not yet) or a cross (holds it back)."""

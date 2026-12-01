@@ -160,6 +160,7 @@ class Server:
                     _athena_rows(v, snap, now)
                 idx = tickets.build(snap, v, now, self.linear_workspace)
                 tickets.mark(v, idx)
+                view.link_tickets(v, idx)
                 html = page.Page(now).main(v)
                 tickets_html = page.Page(now).tickets_main(idx)
                 tickets_list = page.Page(now).tickets_main(idx, "list")

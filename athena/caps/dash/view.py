@@ -7,7 +7,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from athena.caps.dash.state import (LINKS, OPTIONS_MAX, PR_KEY_URL, REPO_SLUG, UNDO_DEFAULT, Ask, Hook, Option, PR, Report,
                                         Snapshot, clip, pr_key)
@@ -148,6 +148,16 @@ class Item:
     tickets: List[str] = field(default_factory=list)  # the tickets it belongs to (caps/dash/tickets.py), for the ticket filter
     need: str = ""  # an item's "Needed from you" line, in Needs you and Ready for you
     carried: Optional[Actions] = None  # an item's PR's buttons (item pr:<key>), the PR's own row's, on the item's row and full view
+    links: List[Tuple[str, str]] = field(default_factory=list)  # its tickets and their Linear URLs (link_tickets), for its line
+    item_pr: Optional[PRView] = None  # a worker row with no PR, showing an item's: that item's --pr, linked on its line and nowhere else
+
+    def line_pr(self) -> Optional[PRView]:
+        """The PR its line links: its own, else the PR of the item it shows."""
+        return self.pr if self.pr is not None else self.item_pr
+
+    def ticket_links(self) -> List[Tuple[str, str]]:
+        """The tickets its line links: each it belongs to (link_tickets), else the one its worker's --linear names."""
+        return self.links or ([(self.ticket, self.ticket_url)] if self.ticket else [])
 
     def lead(self) -> str:
         return self.title if not self.href and self.title else self.name
@@ -459,6 +469,8 @@ def place_items(v: View, s: Snapshot, now: float):
                 if not row.title:
                     row.title = row.name
                 row.name, row.href, row.item, row.next = it.name, it.href, a.id, a.next
+                if row.pr is None and row.raw_pr is None:
+                    row.item_pr = it.pr  # a worker with no PR yet links the item's, for display only
                 row.finds += it.finds  # its ticket stays the ledger's `linear`: a worker's name is not a ticket
                 continue
         if a.kind == "result" or a.next == "you":
@@ -469,6 +481,15 @@ def place_items(v: View, s: Snapshot, now: float):
             v.needs_you.append(it)
         else:
             v.in_progress.append(it)
+
+
+def link_tickets(v: View, idx):
+    """Each row's line links every ticket it belongs to (tickets.mark's: its worker's --linear, its item's text or Linear link, its
+    PR's title, its branch) to its Linear issue, where a workspace is known (tickets.Index's); one with none shows the id alone."""
+    for group in (v.needs_you, v.ready, v.awaiting, v.in_progress, v.done):
+        for it in group:
+            own = {it.ticket: it.ticket_url} if it.ticket_url else {}
+            it.links = [(t, (idx.tickets[t].url if t in idx.tickets else "") or own.get(t, "")) for t in it.tickets]
 
 
 def pr_index(s: Snapshot) -> dict:

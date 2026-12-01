@@ -597,14 +597,16 @@ class ServerTest(DashCase):
             '<span class="waits nudge">waits on a worker, idle</span>',  # abc-107, idle with nothing to wait on
             '<details class="group done" data-fold="done" aria-labelledby="h-done"><summary><h2 id="h-done">Done today <span class="count">2</span></h2></summary>',
             '<p class="snoozed">1 snoozed',
-            '<a class="ticket" href="https://linear.app/acme/issue/ABC-108">ABC-108</a>',
-            '<a href="https://github.com/acme/web/pull/48">#48</a>',
+            '<a class="ticket" href="https://linear.app/acme/issue/ABC-108" target="_blank" rel="noopener noreferrer" '
+            'aria-label="Open ABC-108 in Linear">ABC-108</a>',
+            '<a class="pr" href="https://github.com/acme/web/pull/48" target="_blank" rel="noopener noreferrer" '
+            'aria-label="Open PR #48 on GitHub">#48</a>',
             '<span class="checks failure">checks failing</span>',
             '<span class="name"><a href="/item/a1">Export queue start</a></span> <span class="call">Start <strong>ABC-111</strong> now',
             '<span class="name"><a href="/item/a7">Customer meeting</a></span>',
             '<time class="when due" data-due="',
             ">due tmrw</time>",
-            '<span class="name">Rate limits for the export API</span>',  # a worker's row leads with its title, the ticket in its meta
+            '<span class="name">Rate limits for the export API</span>',  # a worker's row leads with its title, its ticket at its line's right
             '<li id="w-abc-102" class="item act" ',
         ]:
             self.assertIn(want, body, f"page lacks {want}")
