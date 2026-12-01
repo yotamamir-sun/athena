@@ -38,8 +38,8 @@ def _parsed(command, argv):
 
 
 def _hook_words(words):
-    import argparse
-    return argparse.Namespace(words=list(words))
+    import types  # not argparse: a hook loads only what it needs (tests/test_kernel.py)
+    return types.SimpleNamespace(words=list(words))
 
 
 def main(argv=None) -> int:
