@@ -906,9 +906,14 @@ class DashButtons(Case):
         self.assertEqual((item["resolved_by"], item.get("auto"), item.get("applied")), ("you", None, None))
         self.assertEqual([a["status"] for a in items._fold(items._action_lines()).values()], ["queued"], "HQ's item done still has it")
 
-    def test_a_result_offers_done_and_snooze_only(self):
+    def test_a_result_offers_done_snooze_and_reply(self):
+        """Every item takes a Reply (the dash's Tickets v2): HQ reads it with what it answers, and the result stays open."""
         items.add("The report", name="Report", kind="result")
-        self.assertEqual(self.post({"item": "a1", "text": "thanks"})[0], 422)
+        self.assertEqual(self.post({"item": "a1", "text": "thanks"})[0], 202)
+        self.assertEqual(self.post({"item": "a1", "option": "yes"})[0], 422, "still no option to answer")
+        entry = self.entry()
+        self.assertEqual((entry["reply"], entry["ask"]["kind"], entry["ask"]["name"]), ("thanks", "result", "Report"))
+        self.assertFalse(items.load()["items"][0].get("resolved"))
 
     def test_any_answer_of_the_humans_turns_the_default_off(self):
         items.add("Ship it?", name="Ship", kind="decision", options=["Yes"], rec="yes", auto=True)

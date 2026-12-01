@@ -63,6 +63,30 @@
       ],
       "text": "Move every export to UTF-8 now, or with the next release?",
       "updated": 1791499700
+    },
+    {
+      "created": 1791499100,
+      "id": "t5",
+      "kind": "promise",
+      "links": [
+        {
+          "title": "the ticket",
+          "url": "https://linear.app/acme/issue/ABC-206"
+        }
+      ],
+      "name": "Audit log export",
+      "next": "athena",
+      "text": "athena will scope the audit log export once the CSV work lands",
+      "updated": 1791499100
+    },
+    {
+      "created": 1791499500,
+      "id": "t6",
+      "kind": "incident",
+      "name": "Export queue backed up",
+      "next": "athena",
+      "text": "The nightly export queue is backed up; athena is watching it",
+      "updated": 1791499500
     }
   ]
 }

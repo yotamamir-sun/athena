@@ -122,8 +122,8 @@ class View(Case):
 
     def test_fixture_render(self):
         v, idx = fixture()
-        html = page.Page(NOW).tickets_main(idx)
-        self.assertEqual([t.id for t in idx.shown], ["ABC-202", "ABC-203", "ABC-204", "ABC-201", "ABC-205"])
+        html = page.Page(NOW).tickets_main(idx, "list")
+        self.assertEqual([t.id for t in idx.shown], ["ABC-202", "ABC-206", "ABC-203", "ABC-204", "ABC-201", "ABC-205", "ABC-207"])
         self.assertNotIn("athena-tickets", html)
 
         one = row_of(html, "t-abc-201")  # one PR
@@ -262,3 +262,255 @@ class Served(Case):
         self.assertIn('fullItem || ticketsPage ? refresh()', js)
         css = (ROOT / "athena/caps/dash/static/style.css").read_text()
         self.assertIn("main.ticketed :is(section.group, details.group):not(:has(li.item:not([hidden]))) { display: none; }", css)
+
+
+def column_of(html: str, stage: str) -> str:
+    """One board column's markup."""
+    start = html.find(f'<section class="stage" data-stage="{stage}"')
+    return html[start:html.find("</section>", start)] if start >= 0 else ""
+
+
+def open_pr(n, **kw):
+    return PR(**{"number": n, "url": f"https://github.com/acme/web/pull/{n}", "title": f"PLT-1: step {n}", "state": "OPEN", **kw})
+
+
+class Board(Case):
+    """The Tickets view as a board: a column per stage, left to right, each card with its worker, links and answers."""
+
+    def test_fixture_board_one_ticket_per_column(self):
+        s = state.Store(FIXTURE).load()
+        s.sessions = {"abc-203": {"id": "space-203", "label": "web", "seen": True}}
+        _, idx = index(s)
+        html = page.Page(NOW).tickets_main(idx)
+        self.assertEqual(re.findall(r'<section class="stage" data-stage="([a-z]+)"', html),
+                         ["filed", "progress", "review", "approved", "merged"], "left to right")
+        self.assertEqual(re.findall(r'<h3 id="h-stage-[a-z]+">([^<]+) <span', html),
+                         ["Filed", "In progress", "In review", "Approved / queued", "Merged"])
+        cols = {k: re.findall(r'<li id="t-([a-z0-9-]+)"', column_of(html, k)) for k, _ in tickets.STAGES}
+        self.assertEqual(cols, {"filed": ["abc-206"], "progress": ["abc-203"], "review": ["abc-202", "abc-204", "abc-205"],
+                                "approved": ["abc-201"], "merged": ["abc-207"]})
+        self.assertEqual(sum(len(c) for c in cols.values()), len(idx.shown), "every ticket in exactly one column")
+
+        for t in idx.shown:
+            card = row_of(html, "t-" + t.id.lower())
+            self.assertIn('class="item ticket-card has-view"', card)
+            self.assertIn(f'<a class="pill" href="https://linear.app/acme/issue/{t.id}" target="_blank" rel="noopener noreferrer"', card,
+                          f"{t.id}'s Linear link, in a tab of its own")
+            self.assertIn(f'<div class="acts ticket-acts" data-item="{t.target}"', card, f"{t.id} answers for its target")
+            self.assertIn("data-discuss", card)
+            self.assertIn("data-reply", card)
+            for p in t.prs:
+                self.assertIn(f'<a href="{p.url}" target="_blank" rel="noopener noreferrer">{p.text}</a>', card, f"{t.id}'s PR link")
+        worker = row_of(html, "t-abc-203")
+        self.assertIn('data-item="t1" data-session="space-203"', worker)
+        self.assertIn('<button type="button" class="pill" data-show-session aria-label="Show abc-203 in Rex"', worker,
+                      "its worker's Rex session, as the Rex sessions rows show one")
+        self.assertNotIn("data-show-session", row_of(html, "t-abc-207"), "a retired worker has no session to show")
+        self.assertNotIn('class="split"', html, "a card's column says where it stands, not the status split")
+        self.assertIn('href="/tickets?view=list">List</a>', html)
+        listed = page.Page(NOW).tickets_main(idx, "list")
+        self.assertNotIn('class="board"', listed)
+        self.assertIn('href="/tickets">Board</a><a href="/tickets?view=list" aria-current="page">List</a>', listed)
+        self.assertIn('data-item="pr:acme/web#41"', row_of(listed, "t-abc-201"), "the list keeps the same answers")
+
+    def test_a_session_gone_from_rex_is_not_offered(self):
+        s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="live", updated=NOW)],
+                     sessions={"w": {"id": "space-1", "seen": False}})
+        _, idx = index(s)
+        self.assertEqual(idx.tickets["PLT-1"].session, "")
+
+    def test_linear_link_from_an_items_workspace_when_none_is_set(self):
+        s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="live", updated=NOW)],
+                     asks=[Ask(id="a", kind="result", next="you", name="n", text="x", created=NOW,
+                               links=[Link(title="t", url="https://linear.app/other-ws/issue/PLT-9")])])
+        v = view.build(s, NOW, "")
+        idx = tickets.build(s, v, NOW, "")
+        self.assertEqual(idx.tickets["PLT-1"].url, "https://linear.app/other-ws/issue/PLT-1")
+        v = view.build(Snapshot(workers=s.workers), NOW, "")
+        self.assertEqual(tickets.build(Snapshot(workers=s.workers), v, NOW, "").tickets["PLT-1"].url, "", "no workspace known: no link")
+
+
+class Stages(Case):
+    """Each column's rule, from what athena records."""
+
+    def stage(self, **kw) -> str:
+        _, idx = index(Snapshot(**kw))
+        return idx.tickets["PLT-1"].stage
+
+    def test_filed(self):
+        self.assertEqual(self.stage(asks=[Ask(id="a", kind="result", next="you", name="n", text="see",
+                                              links=[Link(title="t", url="https://linear.app/acme/issue/PLT-1")], created=NOW)]), "filed")
+        self.assertEqual(self.stage(workers=[Worker(name="w", linear="PLT-1", state="retired", updated=NOW)]), "filed",
+                         "a retired worker that left no branch or PR")
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": PR(number=1, url="https://github.com/acme/web/pull/1",
+                                                                              title="PLT-1: x", state="CLOSED")})), "filed",
+                         "its only PR closed unmerged")
+
+    def test_in_progress(self):
+        self.assertEqual(self.stage(workers=[Worker(name="w", linear="PLT-1", state="live", updated=NOW)]), "progress",
+                         "a live worker, no PR yet")
+        self.assertEqual(self.stage(workers=[Worker(name="w", linear="PLT-1", branch="you/plt-1", state="retired", updated=NOW)]),
+                         "progress", "a branch with no PR yet")
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, draft=True)})), "progress", "a draft PR")
+
+    def test_in_review(self):
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, requested=["alex"])})), "review")
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, review="CHANGES_REQUESTED")})), "review")
+
+    def test_approved_or_queued(self):
+        for kw, word in (({"review": "APPROVED"}, "approved"), ({"auto_merge": True}, "auto-merge on"), ({"queued": True}, "in merge queue"),
+                         ({"move": state.Move(kind="approved", label="approved", needs=True)}, "approved")):
+            self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, **kw)})), "approved", kw)
+            _, idx = index(Snapshot(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, **kw)})))
+            self.assertEqual(idx.tickets["PLT-1"].state, word, "its label says why it is in the column")
+
+    def test_merged(self):
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": PR(
+            number=1, url="https://github.com/acme/web/pull/1", title="PLT-1: x", state="MERGED")})), "merged")
+        self.assertEqual(self.stage(workers=[Worker(name="w", linear="PLT-1", state="live", updated=NOW)],
+                                    watch=Watch(ts=NOW, workers={"w": WatchWorker(state="idle", pr=PR(
+                                        number=2, url="https://github.com/acme/web/pull/2", state="MERGED"))})), "merged",
+                         "merged, its worker not retired yet")
+
+    def test_two_prs_one_merged_one_open_by_the_open_one(self):
+        merged = PR(number=1, url="https://github.com/acme/web/pull/1", title="PLT-1: first", state="MERGED")
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2)})), "review")
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": merged, "acme/web#2": open_pr(2, auto_merge=True)})),
+                         "approved")
+        _, idx = fixture()
+        self.assertEqual(idx.tickets["ABC-202"].stage, "review", "the fixture's api#77 merged, api#80 open")
+
+    def test_two_open_prs_the_least_far_along(self):
+        self.assertEqual(self.stage(watch=Watch(ts=NOW, prs={"acme/web#1": open_pr(1, review="APPROVED"),
+                                                             "acme/web#2": open_pr(2, draft=True)})), "progress")
+
+    def test_target_item_then_pr_then_worker(self):
+        _, idx = fixture()
+        self.assertEqual(idx.tickets["ABC-202"].target, "t3", "its open item")
+        self.assertEqual(idx.tickets["ABC-201"].target, "pr:acme/web#41", "no item: its PR")
+        self.assertEqual(idx.tickets["ABC-205"].target, "pr:acme/web#50", "the open PR its stage comes from")
+        s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="live", updated=NOW)])
+        self.assertEqual(index(s)[1].tickets["PLT-1"].target, "w-w", "no item, no PR: its worker")
+
+
+class Answers(Case):
+    """Reply and Discuss from a ticket, and Reply on an item of every kind, reach `athena ask queue` by the answer path the main
+    screen's rows use."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(FIXTURE, self.state, dirs_exist_ok=True)
+        self.dash = server.Server(self.state, 0, "acme", athena=False)
+        self.dash.now = lambda: NOW
+        httpd = server.DashHTTPServer(("127.0.0.1", 0), server.make_handler(self.dash))
+        httpd.daemon_threads = True
+        self.dash.port = httpd.server_address[1]
+        self.dash.refresh(True)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.base = f"http://127.0.0.1:{self.dash.port}"
+
+    def post(self, body):
+        import json
+        req = urllib.request.Request(self.base + "/api/action", method="POST", data=json.dumps(body).encode(), headers={
+            "Content-Type": "application/json", "X-Athena-Token": self.dash.token, "Origin": self.base})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode()
+
+    def queue(self):
+        from athena.caps import items
+        return items.queue(now=NOW + 60)
+
+    def test_reply_on_a_ticket_for_its_pr_item_and_worker(self):
+        idx, html = self.dash.ticket_index()
+        self.assertEqual(self.post({"item": "pr:acme/web#41", "text": "ABC-201: hold the merge until Friday"})[0], 202,
+                         "ABC-201's PR is on Awaiting review, whose row has no Reply: the ticket's does")
+        self.assertEqual(self.post({"item": "t5", "text": "scope it this week"})[0], 202, "ABC-206's promise item")
+        entries = self.queue()
+        self.assertEqual(entries[0]["pr"], "acme/web#41")
+        self.assertEqual(entries[0]["url"], "https://github.com/acme/web/pull/41")
+        self.assertEqual(entries[0]["reply"], "ABC-201: hold the merge until Friday")
+        self.assertEqual(entries[1]["ask"]["name"], "Audit log export")
+        self.assertEqual(entries[1]["reply"], "scope it this week")
+        self.assertIn("t5", idx.answers)
+        # A worker's row, when the ticket has neither item nor PR.
+        (self.state / "needs-you.json").write_text('{"items": []}')
+        self.dash.refresh(True)
+        self.assertEqual(self.dash.ticket_index()[0].tickets["ABC-203"].target, "w-abc-203")
+        self.assertEqual(self.post({"item": "w-abc-203", "text": "dark mode for settings only"})[0], 202)
+        self.assertEqual({k: v for k, v in self.queue()[-1].items() if k not in ("seq", "at")},
+                         {"item": "w-abc-203", "worker": "abc-203", "reply": "dark mode for settings only"})
+
+    def test_reply_on_a_retired_workers_ticket(self):
+        """ABC-207's PR merged and its worker retired: no main screen row answers for it, its ticket does."""
+        self.assertEqual(self.dash.ticket_index()[0].tickets["ABC-207"].target, "pr:acme/api#78")
+        self.assertEqual(self.post({"item": "pr:acme/api#78", "text": "post the release note"})[0], 202)
+        self.assertEqual(self.queue()[-1]["reply"], "post the release note")
+
+    def test_discuss_on_a_ticket(self):
+        self.assertEqual(self.post({"item": "pr:acme/web#41", "discuss": True})[0], 202)
+        entry = self.queue()[-1]
+        self.assertEqual((entry["pr"], entry.get("discuss")), ("acme/web#41", True))
+        self.assertNotIn("reply", entry)
+
+    def test_a_ticket_answers_only_reply_and_discuss_and_only_for_its_target(self):
+        self.assertEqual(self.post({"item": "pr:acme/api#78", "option": "go", "head": "0078abcdef12"})[0], 422)
+        self.assertEqual(self.post({"item": "pr:acme/web#999", "text": "x"})[0], 422, "no ticket's target")
+        self.assertEqual(self.post({"item": "pr:acme/api#78", "text": "x", "rule": True})[0], 422)
+
+    def test_a_decision_from_its_ticket_takes_one_answer_at_a_time(self):
+        self.assertEqual(self.dash.ticket_index()[0].tickets["ABC-203"].target, "t1")
+        self.assertEqual(self.post({"item": "t1", "text": "settings only"})[0], 202)
+        self.dash.refresh(True)
+        self.assertEqual(self.post({"item": "t1", "text": "and the whole app later"})[0], 409, "as from its row")
+
+    def test_reply_on_an_item_of_every_kind(self):
+        main = self.dash.snapshot()[0]
+        kinds = {"t1": "decision", "t2": "request", "t3": "result", "t5": "promise", "t6": "incident"}
+        for item_id in kinds:
+            row = row_of(main, "ask-" + item_id)
+            self.assertIn(f'data-item="{item_id}"', row, f"{kinds[item_id]}'s row has its pills")
+            self.assertIn("data-reply", row, f"a {kinds[item_id]} offers Reply on the main screen")
+        for item_id, kind in kinds.items():
+            self.assertEqual(self.post({"item": item_id, "text": f"about the {kind}"})[0], 202, kind)
+        entries = {e["item"]: e for e in self.queue()}
+        for item_id, kind in kinds.items():
+            self.assertEqual(entries[item_id]["reply"], f"about the {kind}")
+            self.assertEqual(entries[item_id]["ask"]["kind"], kind, "what it answers")
+        self.dash.refresh(True)
+        main = self.dash.snapshot()[0]
+        for item_id in ("t2", "t3", "t5", "t6"):
+            self.assertIn("sent to athena", row_of(main, "ask-" + item_id), "a reply never takes the item off the page")
+        asks = {a.id: a for a in state.Store(self.state).load().asks}
+        self.assertTrue(all(asks[i].open() for i in kinds), "nor resolves it")
+
+    def test_reply_in_an_items_full_view(self):
+        with urllib.request.urlopen(self.base + "/item/t3", timeout=5) as r:
+            body = r.read().decode()
+        self.assertIn('<div class="acts bar" data-item="t3">', body)
+        self.assertIn("data-reply", body)
+        self.assertNotIn("data-option", body, "an item that is no decision offers no options in its bar")
+
+
+class Escaping(Case):
+    def test_a_hostile_ticket_is_escaped_everywhere(self):
+        evil = '<script>alert(1)</script>"\'&'
+        s = Snapshot(workers=[Worker(name="w", linear="PLT-1", title=evil, branch="you/plt-1-" + evil, state="live", updated=NOW)],
+                     sessions={"w": {"id": 'sp"><b>', "seen": True}},
+                     watch=Watch(ts=NOW, prs={"acme/web#2": PR(number=2, url="javascript:alert(1)//github.com/acme/web/pull/2",
+                                                              title="PLT-1: " + evil, state="OPEN"),
+                                              "acme/web#3": open_pr(3, title="PLT-1: " + evil, branch=evil)}),
+                     asks=[Ask(id="a", kind="result", next="you", name=evil, text="PLT-1 " + evil, created=NOW)])
+        v, idx = index(s)
+        for mode in ("board", "list"):
+            html = page.Page(NOW).tickets_main(idx, mode)
+            self.assertNotIn("<script>", html, mode)
+            self.assertNotIn('"><b>', html, mode)
+            self.assertNotIn("javascript:", html, mode)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;&#34;&#39;&amp;", html, mode)
+        main = page.Page(NOW).main(v)
+        self.assertNotIn("<script>", main)

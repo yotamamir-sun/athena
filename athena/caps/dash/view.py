@@ -68,8 +68,8 @@ class Actions:
         return self.options
 
     def on_row(self) -> bool:
-        return bool(self.row_options() or self.take_rec or self.done or self.snooze or self.undo or self.open or
-                    (not self.open and (self.discuss or self.reply)) or self.dismiss or self.recheck or self.review_post or
+        return bool(self.row_options() or self.take_rec or self.done or self.snooze or self.undo or self.open or self.reply or
+                    (not self.open and self.discuss) or self.dismiss or self.recheck or self.review_post or
                     self.request_review or self.auto_merge or self.go or self.open_pr)
 
     def allows(self, option="", text="", discuss=False) -> bool:
@@ -181,6 +181,7 @@ class View:
     notices: List[str] = field(default_factory=list)
 
     actionable: Dict[str, Actions] = field(default_factory=dict)
+    replies: Dict[str, Actions] = field(default_factory=dict)  # every open item but a decision: a reply reaches it on any page
     awaiting_prs: Dict[str, Item] = field(default_factory=dict)  # each Awaiting review row by its actions' item, pr:<key>
     awaiting_rows: List[Item] = field(default_factory=list)
     posted: Optional[Dict[str, float]] = None
@@ -305,6 +306,8 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
         for it in group:
             if it.actions is not None:
                 v.actionable[it.actions.item] = it.actions
+    for key, acts in v.replies.items():
+        v.actionable.setdefault(key, acts)  # one shown on a worker's row, or snoozed: its full view and its ticket still reply
     return v
 
 
@@ -360,7 +363,8 @@ def place_items(v: View, s: Snapshot, now: float):
                   next=a.next, workers=list(a.workers))
         if a.pr:
             it.pr = PRView(url="https://github.com/" + a.pr.replace("#", "/pull/", 1), text=f"#{pr_number_of(a.pr)}")
-        acts = Actions(item=a.id, options=list(a.options), open=it.href)
+        # Every open item takes a Reply, whatever its kind: it goes to HQ and never resolves the item by itself.
+        acts = Actions(item=a.id, options=list(a.options), open=it.href, reply=True)
         it.actions = acts
         if not a.open():
             if now - a.resolved < DONE_TODAY:
@@ -369,6 +373,8 @@ def place_items(v: View, s: Snapshot, now: float):
                     it.label = a.resolved_note
                 v.done.append(it)
             continue
+        if a.kind != "decision":
+            v.replies[a.id] = acts
         if a.snoozed(now):
             v.snoozed += 1
             continue
@@ -380,7 +386,9 @@ def place_items(v: View, s: Snapshot, now: float):
             acts.done, acts.undo = True, label
             v.ready.append(it)
             continue
-        if a.id in queued:
+        if a.id in queued and a.kind != "decision":
+            it.sent = "sent to athena" if now - queued[a.id] < STUCK_AFTER else STUCK_WHY  # a reply leaves it on the page
+        elif a.id in queued:
             if now - queued[a.id] < STUCK_AFTER:
                 continue
             it.sent = STUCK_WHY

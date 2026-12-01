@@ -1,5 +1,7 @@
 {"branch": "you/abc-202-csv", "event": "spawn", "linear": "ABC-202", "name": "abc-202", "repo": "/home/you/src/api", "title": "CSV export keeps column order", "ts": 1791410000}
 {"event": "retire", "name": "abc-202", "ts": 1791450000}
+{"branch": "you/abc-207-retry", "event": "spawn", "linear": "ABC-207", "name": "abc-207", "repo": "/home/you/src/api", "title": "Retry the export on a timeout", "ts": 1791420000}
+{"event": "retire", "name": "abc-207", "ts": 1791460000}
 {"branch": "you/abc-205-step-1", "event": "spawn", "linear": "ABC-205", "name": "abc-205", "repo": "/home/you/src/web", "title": "Billing export in two steps", "ts": 1791470000}
 {"branch": "you/abc-201-sign-in", "event": "spawn", "linear": "ABC-201", "name": "abc-201", "repo": "/home/you/src/web", "title": "Sign-in remembers the last workspace", "ts": 1791480000}
 {"branch": "you/abc-203-dark", "event": "spawn", "linear": "ABC-203", "name": "abc-203", "repo": "/home/you/src/web", "title": "Dark mode for the settings page", "ts": 1791497000}

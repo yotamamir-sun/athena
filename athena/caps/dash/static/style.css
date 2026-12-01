@@ -304,6 +304,27 @@ main.full { display: block; max-width: 920px; }
 .ticket-prs .state.merged { color: var(--bg); background: var(--ink); border-color: var(--ink); }
 .ticket-prs :is(.state.closed, .state.none, .state.unknown) { border-style: dashed; }
 .worker { color: var(--ink); }
+/* Each ticket's own pills (Show its worker, Linear, Discuss, Reply) are always shown, under its PRs. */
+.acts.ticket-acts { clip-path: none; margin-top: 8px; }
+.acts.ticket-acts.replying { display: block; }
+h2 .view-toggle { margin-left: auto; display: flex; gap: 4px; font: 500 13px "Instrument Sans", system-ui, sans-serif; }
+.view-toggle a { padding: 2px 10px; border: 1px solid var(--rule); border-radius: 11px; color: var(--muted); text-decoration: none; }
+.view-toggle a:hover { color: var(--ink); border-color: var(--muted); }
+.view-toggle a[aria-current] { color: var(--bg); background: var(--ink); border-color: var(--ink); }
+/* The board: a column per stage, left to right, each scrolling sideways on a narrow window rather than wrapping. */
+main.tickets:has(.on-board) { max-width: 1480px; }
+.board { display: grid; grid-template-columns: repeat(5, minmax(230px, 1fr)); gap: 18px; overflow-x: auto; padding: 16px 0 4px; }
+.stage { min-width: 0; padding: 0 12px 8px; border-radius: 8px; background: var(--wash); }
+.stage h3 { margin: 0; padding: 10px 0 8px; display: flex; align-items: baseline; gap: 8px; border-bottom: 1px solid var(--rule);
+  font: 600 13px "Instrument Sans", system-ui, sans-serif; letter-spacing: .04em; text-transform: uppercase; }
+.stage h3 .count { color: var(--muted); }
+.stage[data-stage=merged] h3 { color: var(--muted); }
+.stage .empty { padding: 12px 0; font-size: 13px; }
+.ticket-card { grid-template-columns: 18px minmax(0, 1fr); gap: 8px; padding: 12px 0; }
+.ticket-card .icon { width: 18px; height: 18px; margin-top: 0; }
+.ticket-card .title { margin-top: 2px !important; overflow-wrap: anywhere; }
+.ticket-card .ticket-prs .title { display: block; margin-left: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ticket-card.has-view:is(:hover, :focus-within) { box-shadow: -12px 0 0 var(--wash), 12px 0 0 var(--wash); }
 /* The main screen filtered to one ticket: a chip above it says which and clears it; a group with none of its rows hides. */
 .ticket-filter { max-width: 1480px; margin: 0 auto 14px; padding-inline: 40px; display: flex; align-items: center; gap: 8px;
   font-size: 14px; color: var(--muted); }

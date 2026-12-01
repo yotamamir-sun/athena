@@ -758,7 +758,7 @@ class Kinds(DashCase):
             ('{"item": "pr:acme/web#912", "option": "go", "head": "a1b2c3d4e5f6"}', 422),  # not ready to merge
             ('{"item": "pr:acme/web#912", "option": "recheck"}', 422),  # not the button its kind has
             ('{"item": "pr:acme/web#48", "option": "go", "head": "1a2b3c4d5e6f"}', 422),  # a human-merge repo: no Merge
-            ('{"item": "pr:acme/web#48", "text": "merge it"}', 422),  # no Reply on a PR's row
+            ('{"item": "pr:acme/web#906", "text": "merge it"}', 422),  # no Reply on a PR's row (#48's comes from ABC-108's ticket)
             ('{"item": "pr:acme/api#75", "option": "go"}', 409),  # a go must name the head it is for
             ('{"item": "pr:acme/api#75", "option": "go", "head": "0000000000aa"}', 409),  # the PR moved on since the page
             ('{"item": "pr:acme/web#912", "option": "review-post", "head": "a1b2c3d4e5f6"}', 400),  # a head is a go's or auto-merge's
@@ -913,15 +913,15 @@ class SendButtons(DashCase):
         a.options = [Option(id="review-post", label="Review + post", icon="send", do="reply"),
                      Option(id="auto-merge", label="Auto-merge", icon="timer", do="reply")]
         v = build(Snapshot(asks=[a]), FIXTURE_NOW, "")
-        self.assertEqual(self.row_pills(v, "ask-a1"), "review-post auto-merge snooze")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "review-post auto-merge snooze reply")
         self.assertTrue(v.actionable["a1"].allows("auto-merge"), "the row's option is an answer the server takes")
         # With a rec: Take rec on the row, as before; the options in the full view.
         a.rec = "auto-merge"
-        self.assertEqual(self.row_pills(build(Snapshot(asks=[a]), FIXTURE_NOW, ""), "ask-a1"), "auto-merge snooze")
+        self.assertEqual(self.row_pills(build(Snapshot(asks=[a]), FIXTURE_NOW, ""), "ask-a1"), "auto-merge snooze reply")
         self.assertIn("Take rec", render(build(Snapshot(asks=[a]), FIXTURE_NOW, "")))
-        # More than two: the full view only.
+        # More than two: the full view only. Reply stays on the row, as on every item's.
         a.rec, a.options = "", a.options + [Option(id="later", label="Later", do="dismiss")]
-        self.assertEqual(self.row_pills(build(Snapshot(asks=[a]), FIXTURE_NOW, ""), "ask-a1"), "snooze")
+        self.assertEqual(self.row_pills(build(Snapshot(asks=[a]), FIXTURE_NOW, ""), "ask-a1"), "snooze reply")
 
 
 # week_test.go: plan §6, "Your week, replayed": the stories that run through items and the dash. (A crash or a reboot, and a full
