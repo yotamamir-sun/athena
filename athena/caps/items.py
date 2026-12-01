@@ -132,6 +132,20 @@ def _check_need(item):
                         + (", or give it --option" if item.get("kind") == "decision" else ""))
 
 
+def _check_buttons(item):
+    """A need that names a PR's button (Review + post, Request reviewers, Auto-merge, Merge, Re-check) is refused when the item's row
+    on the dash would not show that button, saying why: the human must never read an ask they have no button for. The PR's state is
+    the dash's own (watch.json and the PRs athena follows); an item whose row shows no need line is not checked."""
+    from athena.caps.dash import server, view
+    if not (item.get("pr") and view.buttons_named(item.get("need"))) or not is_open(item):
+        return
+    missing = server.unoffered(item)
+    if missing:
+        raise UserError(f"--need names a button the dash does not show for {item['pr']}: "
+                        + "; ".join(f"no {label}, as {why}" for label, why in missing)
+                        + ". Name only a button its row shows, or say what to do on GitHub instead")
+
+
 def _clean_need(text) -> str:
     text = " ".join(str(text or "").split())
     if len(text) > NEED_MAX:
@@ -345,6 +359,8 @@ def add(text, name=None, kind=None, next_=None, why="", body="", options=(), rec
     links = [parse_link(link) if isinstance(link, str) else link for link in links or ()]
     stakes = parse_stakes(stakes)
     pr = pr_key(pr) if pr else pr
+    if not fyi:
+        _check_buttons({"kind": kind, "next": next_, "need": need, "options": opts, "pr": pr, "text": text, "created": int(now)})
     plan = plan_previews(list(previews or ()))
     staged = stage_previews(plan) if plan else None
     with store.locked("ask.lock"):
@@ -418,6 +434,8 @@ def edit(item_id, now=None, **fields) -> dict:
         _check_default(item)
         if {"next", "kind", "need", "options"} & set(changed):  # what can break the rule; a body or why edit on an item filed before
             _check_need(item)  # it still goes through, and check-needs lists it. Refused: nothing is saved, the item stays as it was
+        if {"next", "kind", "need", "options", "pr"} & set(changed):
+            _check_buttons(item)
         item.pop("snooze", None)
         _log(item, "edited: " + ", ".join(changed), now)
         save(data)

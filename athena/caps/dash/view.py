@@ -403,9 +403,12 @@ def place_items(v: View, s: Snapshot, now: float):
     merged = merged_prs(s)
     prs = pr_index(s)
     pr_rows = {it.actions.item: it for it in v.needs_you + v.awaiting if it.actions is not None and it.actions.for_pr}
-    # A PR whose own row the view holds back (stacked on an open PR, dismissed from Awaiting review) carries nothing either.
-    held = {pr_key(it.raw_pr.url) for it in v.needs_you + v.in_progress + v.awaiting_rows
-            if it.raw_pr is not None and (it.moved or it.waits_on) and PILL_ITEM + pr_key(it.raw_pr.url) not in pr_rows}
+    # A PR whose own row the view holds back (stacked on an open PR, dismissed from Awaiting review) carries nothing either. One whose
+    # row is In flight (its checks running, its worker on it) is not held: an item that asks the human to act on it carries its buttons.
+    shown = {id(it) for it in v.awaiting}
+    held = {pr_key(it.raw_pr.url) for it in v.needs_you + v.in_progress + v.awaiting_rows if it.raw_pr is not None and it.waits_on}
+    held |= {pr_key(it.raw_pr.url) for it in v.awaiting_rows if it.raw_pr is not None and id(it) not in shown}  # dismissed
+    held = {k for k in held if PILL_ITEM + k not in pr_rows}
     for a in s.asks:
         title, _ = a.title()
         it = Item(id="ask-" + a.id, name=a.name or "Untitled item", href="/item/" + a.id, call=inline(without_name(title, a.name)),
@@ -507,11 +510,12 @@ def pr_index(s: Snapshot) -> dict:
 
 
 def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, held: set, v: View):
-    """An item tied to a PR carries the buttons that PR's own row has (or would have, were it the human's move and shown), never its
-    Dismiss, Discuss or Reply: the item has its own. Its need line is its own need, else what the PR's state asks, else a decision's
-    options, else that athena never said. A decision carries them beside its own options, so the human can send or merge the PR
-    without going through Take rec. A PR with no row of its own (a live worker's) carries what its row would have, when its move is
-    the human's; one whose row the view holds back, nothing."""
+    """An item tied to a PR carries the buttons that PR's own row has (or would have, were it shown), never its Dismiss, Discuss or
+    Reply: the item has its own. Beside them, whatever its kind and whoever's move the PR's state says it is, the send buttons the PR
+    still lacks (send_buttons): an item is how athena asks the human to act on a PR that is not yet their move, so its ask always has
+    its button (a156: approved by a teammate, not posted, auto-merge off, checks running). Its need line is its own need, else what
+    the PR's state asks, else a decision's options, else that athena never said. A decision carries them beside its own options, so
+    the human can send or merge the PR without going through Take rec. A PR whose row the view holds back carries nothing."""
     key = a.pr.lower() if a.pr else ""
     p = prs.get(key)
     if key:
@@ -519,10 +523,12 @@ def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, held: set, v: View):
         if found is not None:
             c = replace(found.actions)
             p = found.raw_pr if found.raw_pr is not None and found.raw_pr.move is not None else p
-        elif p is not None and p.move.needs and key not in held:
+        elif p is not None and key not in held:
             c = pr_actions(Item(raw_pr=p), p.move, v.open_prs, v.posted)
         else:
             c = None
+        if c is not None and p is not None:
+            send_buttons(c, p, v.open_prs, v.posted)
         if c is not None:
             c.dismiss = c.discuss = c.reply = False
             if c.on_row():
@@ -661,6 +667,99 @@ def pr_actions(it: Item, m, open_prs: bool, posted=None) -> Actions:
     else:
         a.for_pr, a.reply = False, True
     return a
+
+
+# A PR in one of these moves has nothing to send: its checks fail or changes were asked (fix it first), it is a draft, already set to
+# merge (in a queue or auto-merge on), or done.
+SEND_NEVER = {"failing", "changes", "queued", "draft", "merged", "closed"}
+
+
+def send_buttons(a: Actions, p: PR, open_prs: bool, posted=None):
+    """The send buttons an item on PR p carries by the PR's own state, beside its row's: Review + post while it is not posted in
+    #open-prs (where a channel is set), Request reviewers while nobody is asked and nobody approved (once posted, or with no channel),
+    and Auto-merge while it is off where athena merges. Merge and Re-check stay its row's, as its move says: the merge rules hold."""
+    m = p.move
+    if m is None or p.state != "OPEN" or p.draft or p.queued or m.kind in SEND_NEVER or p.checks == "failure" or \
+            p.review == "CHANGES_REQUESTED":
+        return
+    done_post = pr_key(p.url) in (posted or {})
+    if open_prs and not done_post:
+        a.review_post = True
+    elif not p.requested and p.review != "APPROVED" and (done_post or not open_prs and m.kind != "awaiting"):
+        a.request_review = True  # with no channel, an awaiting move with nobody asked was posted already (prs.move)
+    if can_auto_merge(p, m):
+        a.auto_merge, a.head = True, p.head
+    if a.review_post or a.request_review or a.auto_merge:
+        a.for_pr = True
+
+
+# A PR button by the name an item's need would give it, and its Actions attribute. "Merge" is the word alone, never Auto-merge's.
+BUTTON_ATTRS = {"Review + post": "review_post", "Request reviewers": "request_review", "Auto-merge": "auto_merge", "Merge": "go",
+                "Re-check": "recheck"}
+_NAMED = re.compile(r"Review \+ post|Request reviewers|Auto-merge|Re-check|(?<![\w-])Merge\b")
+_SENTENCE_START = re.compile(r"(^|[.!?]\s+)$")
+
+
+def buttons_named(text: str) -> List[str]:
+    """The PR buttons a need names, as the dash labels them, each once. Case is kept, and a Merge that starts a sentence is the verb,
+    not the button: "Merge it on GitHub" and "merge when green" name none, "Approved: click Merge" does."""
+    text = text or ""
+    return list(dict.fromkeys(m.group(0) for m in _NAMED.finditer(text)
+                              if m.group(0) != "Merge" or not _SENTENCE_START.search(text[:m.start()])))
+
+
+def unoffered(s: Snapshot, a: Ask, now: float) -> List[Tuple[str, str]]:
+    """Each PR button a's need names that its row would not show, with why, as the dash would build the page with a in it. Nothing
+    when its row shows no need line (In flight), and nothing for a button that is one of its own options."""
+    named = [b for b in buttons_named(a.need) if b not in {o.label for o in a.options}]
+    if not named or not a.pr:
+        return []
+    v = build(replace(s, asks=[x for x in s.asks if x.id != a.id] + [a], actions=[]), now)
+    row = next((it for it in v.needs_you + v.ready if it.id == "ask-" + a.id), None)
+    if row is None:
+        return []
+    c = row.carried
+    p = pr_index(s).get(a.pr.lower())
+    return [(b, why_no_button(b, a.pr.lower(), p, v.open_prs, v.posted)) for b in named
+            if c is None or not getattr(c, BUTTON_ATTRS[b])]
+
+
+def why_no_button(label: str, key: str, p, open_prs: bool, posted) -> str:
+    """Why PR key's row offers no button label, in the words athena's refusal gives HQ."""
+    if p is None or p.move is None:
+        return (f"athena does not follow {key} (no live or retired worker's PR, nor one in a stack), so the dash has no state of it to "
+                "offer buttons from")
+    m = p.move
+    if label in ("Auto-merge", "Merge") and not m.athena_merges:
+        return f"a human merges in {key.split('#', 1)[0]}: its row has no Auto-merge or Merge, only Open PR"
+    if p.state != "OPEN" or m.kind in ("merged", "closed"):
+        return f"{key} is {(p.state or m.kind).lower()}"
+    if p.draft or m.kind == "draft":
+        return f"{key} is a draft"
+    if label == "Re-check":
+        return f"Re-check shows only while its checks fail; now: {m.label}"
+    if label == "Merge":
+        return f"Merge shows only once it is approved (or needs no review) and its checks are green; now: {m.label}"
+    if p.checks == "failure" or m.kind == "failing":
+        return "its checks are failing: Re-check is its button"
+    if p.review == "CHANGES_REQUESTED" or m.kind == "changes":
+        return "changes were requested: there is nothing to send until they are made"
+    if p.queued or m.kind == "queued":
+        return f"it is set to merge already: {m.label}"
+    if label == "Auto-merge":
+        return "auto-merge is on already" if p.auto_merge else "the watch has no head for it yet"
+    done_post = key in (posted or {})
+    if label == "Review + post":
+        if not open_prs:
+            return "no #open-prs channel is set: its button is Request reviewers"
+        return "it is posted in #open-prs already" + ("" if p.requested else ": its button is Request reviewers")
+    if p.requested:
+        return "reviewers are requested already: " + ", ".join(p.requested)
+    if p.review == "APPROVED":
+        return "it is approved already"
+    if open_prs and not done_post:
+        return "it is not posted in #open-prs yet: its button is Review + post, which requests the reviewers too"
+    return f"its state now: {m.label}"
 
 
 def clashes(a: str, b: str) -> bool:
