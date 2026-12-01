@@ -42,7 +42,8 @@ there are any.
 
 A PR athena follows has its own row, with buttons that fit whose move it is: Review + post (or Request reviewers),
 Auto-merge, Merge, Re-check, Open PR (see the athena skill, "Buttons on a Needs you PR row"). An item filed with `--pr`
-shows the same buttons, on its row under its need line and in its full view's Needed from you section. They show
+shows the same buttons (a decision too, beside its own options), on its row under its need line and in its full view's
+Needed from you section. They show
 while the PR's state offers them: from its Needs you or Awaiting review row, or, for a PR with no row of its own (a
 live worker's), from its state when the move is the human's. A PR whose row the view holds back (stacked on an open
 PR, or dismissed from Awaiting review) lends none. The item keeps its own Done and Snooze. Dismiss,

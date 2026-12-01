@@ -285,6 +285,35 @@ class Prs(Case):
         waiting = {"state": "OPEN", "checks": "success", "review": "REVIEW_REQUIRED", "requested": ["sam"]}
         self.assertEqual(prs.move(waiting, False, False)["section"], "awaiting")
 
+    def test_where_open_prs_is_set_a_pr_is_sent_only_with_a_reviewer_and_a_post(self):
+        """Reviewers requested AND posted in #open-prs: until both, the human's move, not sent for review, whatever half is done."""
+        p = {"state": "OPEN", "checks": "success", "review": "REVIEW_REQUIRED", "head": "a" * 40}
+        for requested, posted, kind in (([], None, "unrequested"), (["team"], None, "unrequested"), ([], "100", "unrequested"),
+                                        (["team"], "100", "awaiting")):
+            with self.subTest(requested=requested, posted=posted):
+                m = prs.move({**p, "requested": requested}, False, False, posted=posted, channel=True)
+                self.assertEqual((m["kind"], m["needs"]), (kind, kind == "unrequested"))
+                self.assertEqual(m["what"], "awaiting review · team" if kind == "awaiting" else "not sent for review")
+        # A repo with no review rule: a reviewer requested and no post is not sent either.
+        self.assertEqual(prs.move({**p, "review": "", "requested": ["team"]}, False, False, channel=True)["kind"], "unrequested")
+        # A live worker's PR still shows its worker and HQ's review first, reviewers or not.
+        self.assertEqual(prs.move({**p, "requested": ["team"]}, True, False, None, True, channel=True)["what"], "in review · athena")
+        self.assertEqual(prs.move({**p, "requested": ["team"]}, True, False, None, False, channel=True)["what"], "working")
+
+    def test_without_open_prs_a_requested_reviewer_alone_sends_it(self):
+        p = {"state": "OPEN", "checks": "success", "review": "REVIEW_REQUIRED", "head": "a" * 40}
+        self.assertEqual(prs.move({**p, "requested": ["team"]}, False, False)["kind"], "awaiting")
+        self.assertEqual(prs.move(p, False, False)["what"], "no reviewer requested")
+        self.assertEqual(prs.move(p, False, False, posted="100")["what"], "posted in #open-prs")
+
+    def test_move_of_reads_the_channel_from_config(self):
+        p = {"number": 7, "slug": "o/r", "state": "OPEN", "checks": "success", "review": "REVIEW_REQUIRED", "requested": ["team"]}
+        self.assertEqual(prs.move_of(p, False, "")["kind"], "awaiting")
+        self.write_config(open_prs_channel="C0TEST")
+        self.assertEqual(prs.move_of(p, False, "")["kind"], "unrequested")
+        store.write_json(store.path("open-prs-posted.json"), {"o/r#7": "100.0"})
+        self.assertEqual(prs.move_of(p, False, "")["kind"], "awaiting")
+
     def test_a_repo_not_on_github_never_reaches_gh(self):
         repo = self.repo()
         self.assertIsNone(prs.summary(repo, "main"))
