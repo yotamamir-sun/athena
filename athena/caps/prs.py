@@ -53,9 +53,35 @@ _WAITING = ("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTE
 _QUEUE_CHECK = re.compile(r"^merge[ _-]?queue$", re.I)
 
 
+def _state(check) -> str:
+    return str(check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
+
+
+def latest_runs(rollup) -> list:
+    """Each check's latest run: a rerun replaces the run it reran, failed or not. A check is its workflow and name (a status, its
+    context); the latest is the one started last, a run still going counting as the newest. Entries with no name are each their own."""
+    latest, order = {}, []
+    for i, c in enumerate(rollup or []):
+        if not isinstance(c, dict):
+            continue
+        name = c.get("name") or c.get("context") or ""
+        key = (c.get("workflowName") or "", name) if name else ("", f"#{i}")
+        started = str(c.get("startedAt") or c.get("createdAt") or "")
+        rank = (not c.get("completedAt") and _state(c) in _WAITING + ("",), started)  # unfinished first, then newest start
+        if key not in latest:
+            order.append(key)
+            latest[key] = (rank, c)
+        elif rank >= latest[key][0]:
+            latest[key] = (rank, c)
+    return [latest[k][1] for k in order]
+
+
 def reduce_checks(rollup) -> str:
-    """success, failure, pending or none, in the old athena's words: the watch's `checks` lines and watch.json carry them."""
-    states = [str(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in rollup or []]
+    """success, failure, pending or none, in the old athena's words: the watch's `checks` lines and watch.json carry them. Only each
+    check's latest run counts, and a pending one is never failing. A bot queue's pending `merge-queue` status is a place in a queue (or
+    a stale one after the PR left it), not CI: it is not counted."""
+    states = [_state(c) for c in latest_runs(rollup)
+              if not (_QUEUE_CHECK.match(c.get("name") or c.get("context") or "") and _state(c) in _WAITING)]
     if not states:
         return "none"
     if any(s in _FAILED for s in states):
@@ -65,13 +91,18 @@ def reduce_checks(rollup) -> str:
     return "success"
 
 
+_LEFT_QUEUE = re.compile(r"\b(?:left|removed|dropped|dequeued|kicked)\b", re.I)
+
+
 def _queued(data) -> bool:
-    """In a merge queue: GitHub's own (`isInMergeQueue`), or a bot queue's pending `merge-queue` check."""
+    """In a merge queue: GitHub's own (`isInMergeQueue`), or a bot queue's pending `merge-queue` check whose text does not say it left
+    ("Position 19 of 19 in the merge queue" is queued; "Left the merge queue" stays pending on the head, and is not)."""
     if data.get("isInMergeQueue"):
         return True
-    for check in data.get("statusCheckRollup") or []:
-        state = str(check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
-        if _QUEUE_CHECK.match(check.get("name") or check.get("context") or "") and state in _WAITING:
+    for check in latest_runs(data.get("statusCheckRollup")):
+        if not _QUEUE_CHECK.match(check.get("name") or check.get("context") or "") or _state(check) not in _WAITING:
+            continue
+        if not _LEFT_QUEUE.search(str(check.get("description") or check.get("title") or "")):
             return True
     return False
 
@@ -207,6 +238,8 @@ def move(p: dict, live: bool, human_merge: bool, review=None, reported=False, ci
     green = p.get("checks") == "success" or p.get("checks") == "none" and ci is False
     if p.get("draft"):
         return out("draft", "draft", False)
+    if p.get("queued"):  # in a merge queue it is never the human's move, whatever the checks read meanwhile
+        return out("approved · in merge queue" if p.get("review") == "APPROVED" else "in merge queue", "queued", False)
     if p.get("checks") == "failure":
         return out("checks failing", "failing", not live)
     if p.get("review") == "CHANGES_REQUESTED":

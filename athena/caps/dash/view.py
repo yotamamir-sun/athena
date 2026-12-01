@@ -306,6 +306,7 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
     v.done = v.done[:DONE_MAX]
     v.health = health_view(s.health, now)
     v.title = f"({len(v.needs_you)}) athena" if v.needs_you else "athena"
+    talk_on_every_need(v)
     v.actionable = {}
     for key, it in v.awaiting_prs.items():
         v.actionable[key] = it.actions
@@ -319,6 +320,18 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
         if it.carried is not None:
             v.actionable.setdefault(it.carried.item, it.carried)
     return v
+
+
+def talk_on_every_need(v: View):
+    """Every Needs you row that is not an item's has Discuss and Reply, as a worker's row does: a PR's (whose answers are its PR's,
+    pr:<key>, your review requested included) never leaves the human with nothing to say. An item's row has its own."""
+    for it in v.needs_you:
+        if it.id.startswith("ask-"):
+            continue
+        if it.actions is None and it.pr is not None and pr_key(it.pr.url):
+            it.actions = Actions(item=PILL_ITEM + pr_key(it.pr.url), for_pr=True)
+        if it.actions is not None:
+            it.actions.discuss = it.actions.reply = True
 
 
 def rechecks(actions) -> dict:

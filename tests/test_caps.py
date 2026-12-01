@@ -211,6 +211,37 @@ class Prs(Case):
         self.assertEqual(prs.reduce_checks([{"status": "IN_PROGRESS"}, {"conclusion": "SUCCESS", "status": "COMPLETED"}]), "pending")
         self.assertEqual(prs.reduce_checks([{"conclusion": "FAILURE", "status": "COMPLETED"}]), "failure")
 
+    def test_a_rerun_replaces_the_failure_it_reran(self):
+        """The rollup can hold a check's failed run beside its rerun: only the latest run of each check counts."""
+        failed = {"__typename": "CheckRun", "name": "e2e", "workflowName": "ci", "status": "COMPLETED", "conclusion": "FAILURE",
+                  "startedAt": "2026-12-01T08:00:00Z", "completedAt": "2026-12-01T08:10:00Z"}
+        rerun = {**failed, "conclusion": "SUCCESS", "startedAt": "2026-12-01T09:00:00Z", "completedAt": "2026-12-01T09:10:00Z"}
+        running = {**failed, "status": "IN_PROGRESS", "conclusion": "", "startedAt": "2026-12-01T09:00:00Z", "completedAt": None}
+        lint = {"__typename": "CheckRun", "name": "lint", "workflowName": "ci", "status": "COMPLETED", "conclusion": "SUCCESS",
+                "startedAt": "2026-12-01T08:00:00Z"}
+        self.assertEqual(prs.reduce_checks([failed, rerun, lint]), "success")
+        self.assertEqual(prs.reduce_checks([rerun, failed, lint]), "success", "whatever the order")
+        self.assertEqual(prs.reduce_checks([failed, running, lint]), "pending", "a rerun in flight is pending, never failing")
+        self.assertEqual(prs.reduce_checks([failed, lint]), "failure")
+        other = {**failed, "workflowName": "nightly"}
+        self.assertEqual(prs.reduce_checks([other, rerun]), "failure", "a check of another workflow is another check")
+
+    def test_the_merge_queue_status_text_tells_queued_from_dropped(self):
+        def status(description):
+            return {"statusCheckRollup": [{"__typename": "StatusContext", "context": "merge-queue", "state": "PENDING",
+                                           "description": description}]}
+        self.assertTrue(prs._queued(status("Position 19 of 19 in the merge queue")))
+        self.assertFalse(prs._queued(status("Left the merge queue")))
+        self.assertFalse(prs._queued(status("Removed from the merge queue: checks failed")))
+        self.assertTrue(prs._queued(status("")), "no text: pending reads as queued, as before")
+
+    def test_a_pr_in_the_merge_queue_is_never_the_humans_move(self):
+        """platform#11224: in the queue, with checks still read as failing, it sat in Needs you as checks failing."""
+        for review in ("APPROVED", "", "REVIEW_REQUIRED"):
+            m = prs.move({"state": "OPEN", "checks": "failure", "review": review, "queued": True, "head": "a" * 40}, False, False)
+            self.assertEqual((m["kind"], m["needs"], m["section"]), ("queued", False, "flight"), review)
+            self.assertIn("in merge queue", m["what"], review)
+
     def test_whose_move(self):
         base = {"state": "OPEN", "checks": "success", "review": "APPROVED", "head": "a" * 40}
         self.assertEqual(prs.move(base, False, True)["what"], "approved · yours to merge")
