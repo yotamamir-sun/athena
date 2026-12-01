@@ -49,7 +49,8 @@ from what that row would offer. Beside them it carries the send buttons the PR's
 the PR's state says it is: Review + post while it is not posted in #open-prs (where a channel is set), Request
 reviewers once it is posted (or with no channel) while it needs a review and nobody is asked, and Auto-merge while it is
 off where athena merges. A PR whose checks fail, with changes requested, a draft, already set to merge, or held by
-athena's gate (its live worker has not reported DONE, or HQ's review has not passed) sends nothing.
+athena's gate (its live worker has not reported DONE, or HQ's review has not passed at its head, whatever its
+checks read: the move's `gated`) sends nothing.
 Merge and Re-check stay as the PR's row offers them. A PR whose row the view holds back (stacked on an open PR, or
 dismissed from Awaiting review) lends none. The item keeps its own Done and Snooze. Dismiss, Discuss and Reply stay
 with the PR's row.

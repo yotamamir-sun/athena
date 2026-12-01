@@ -692,7 +692,7 @@ def send_buttons(a: Actions, p: PR, open_prs: bool, posted=None):
     #open-prs (where a channel is set), Request reviewers while it needs a review and nobody is asked (once posted, or with no channel),
     and Auto-merge while it is off where athena merges. Merge and Re-check stay its row's, as its move says: the merge rules hold."""
     m = p.move
-    if m is None or p.state != "OPEN" or p.draft or p.queued or m.kind in SEND_NEVER or p.checks == "failure" or \
+    if m is None or m.gated or p.state != "OPEN" or p.draft or p.queued or m.kind in SEND_NEVER or p.checks == "failure" or \
             p.review == "CHANGES_REQUESTED":
         return
     done_post = pr_key(p.url) in (posted or {})
@@ -777,6 +777,9 @@ def why_no_button(label: str, key: str, p, open_prs: bool, posted) -> str:
         return f"{key} is {(p.state or m.kind).lower()}"
     if p.draft or m.kind == "draft":
         return f"{key} is a draft"
+    if m.gated or m.kind in ("working", "reviewing"):
+        return ("athena's gate holds it: its worker has not reported DONE, or HQ's review has not passed at its head. Ask once both "
+                "have")
     if label == "Re-check":
         return f"Re-check shows only while its checks fail; now: {m.label}"
     if label == "Merge":
@@ -787,8 +790,6 @@ def why_no_button(label: str, key: str, p, open_prs: bool, posted) -> str:
         return "changes were requested: there is nothing to send until they are made"
     if p.queued or m.kind == "queued":
         return f"it is set to merge already: {m.label}"
-    if m.kind in ("working", "reviewing"):
-        return f"its worker has not reported DONE or your review has not passed: {m.label}"
     if label == "Auto-merge":
         return "auto-merge is on already" if p.auto_merge else "the watch has no head for it yet"
     done_post = key in (posted or {})

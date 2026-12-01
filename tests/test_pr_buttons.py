@@ -39,8 +39,8 @@ def followed_snapshot(a, p, posted=None, channel="C0REVIEWS01") -> Snapshot:
     return s
 
 
-def worker_snapshot(a, p, report="IN_PROGRESS") -> Snapshot:
-    """The real a156: its PR was live worker w1's, which had last reported IN_PROGRESS."""
+def worker_snapshot(a, p, report="DONE") -> Snapshot:
+    """a156's PR as live worker w1's, which reported DONE and passed HQ's review (its move not gated)."""
     a.workers = ["w1"]
     s = Snapshot(asks=[a], workers=[Worker(name="w1", state="live", updated=FIXTURE_NOW - 30)],
                  hooks={"w1": Hook(state="idle", report=state.Report(status=report))},
@@ -62,6 +62,16 @@ class A156(DashCase):
                 self.assertFalse(carried.allows("go"), "checks running: no Merge, the merge rules are as they were")
                 row = between(render(v), '<li id="ask-a1"', "</li>")
                 self.assertIn('data-option="auto-merge" data-head="e9114430d467"', row)
+
+    def test_athenas_gate_holds_them_on_a_live_workers_pr_whatever_its_checks_read(self):
+        """The real a156's worker had last reported IN_PROGRESS: athena's gate still held its PR, its checks running or green, so
+        an item on it carries no send buttons either way, and a need asking for them is refused (NeedNamesAButton)."""
+        for checks, kind, label in (("pending", "pending", "checks running"), ("success", "working", "working")):
+            with self.subTest(checks):
+                p = a156_pr(checks=checks, move=Move(label=label, kind=kind, athena_merges=True, gated=True))
+                v = build(worker_snapshot(ask(), p, report="IN_PROGRESS"), FIXTURE_NOW, "acme")
+                self.assertEqual(self.row_pills(v, "ask-a1"), "done reply")
+                self.assertNotIn("pr:" + KEY, v.actionable)
 
     def test_the_full_view_shows_them_under_the_need(self):
         d = self.dir()
@@ -233,6 +243,12 @@ class NeedNamesAButton(Case):
             items.add("Merge it", next_="you", pr=KEY, need="Click Merge on #20")
         self.assertIn("checks", str(caught.exception))
 
+    def test_a_pr_athenas_gate_holds_is_refused_saying_so(self):
+        self.watch(self.PENDING.replace('"human_merge": false', '"human_merge": false, "gated": true'))
+        with self.assertRaises(UserError) as caught:
+            items.add("Session protections", next_="you", pr=KEY, need="Click Review + post and Auto-merge on #20")
+        self.assertIn("athena's gate holds it", str(caught.exception))
+
     def test_a_pr_athena_does_not_follow_is_refused(self):
         with self.assertRaises(UserError) as caught:
             items.add("Ship it", next_="you", pr="acme/web#99", need="Click Auto-merge on #99")
@@ -270,3 +286,18 @@ class NeedNamesAButton(Case):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class MoveSaysGated(Case):
+    """prs.move says whether athena's gate holds a live worker's PR, whatever its checks read: an approved PR whose checks run reads
+    "pending" before the gate is asked, so the dash cannot tell from its kind."""
+
+    def test_gated_until_done_and_reviewed_at_its_head(self):
+        from athena.caps import prs
+        p = {"state": "OPEN", "review": "APPROVED", "checks": "pending", "head": "a" * 40}
+        self.assertEqual(prs.move(p, True, False, None, False)["kind"], "pending")
+        self.assertTrue(prs.move(p, True, False, None, False)["gated"], "not reported")
+        self.assertTrue(prs.move(p, True, False, {"verdict": "pass", "head": "b" * 40}, True)["gated"], "reviewed at another head")
+        self.assertFalse(prs.move(p, True, False, {"verdict": "pass", "head": "a" * 40}, True)["gated"], "DONE and reviewed here")
+        self.assertFalse(prs.move(p, False, False)["gated"], "no live worker")
+        self.assertTrue(prs.move({**p, "checks": "success"}, True, False, None, False)["gated"])

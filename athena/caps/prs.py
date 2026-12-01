@@ -278,7 +278,7 @@ UNSENT = "not sent for review"
 
 def move(p: dict, live: bool, human_merge: bool, review=None, reported=False, ci=None, posted=None, channel=False) -> dict:
     """Whose move a PR waits on, as the old athena's pr.move says it: {label, kind, needs, human_merge}, with who, what and section
-    for this dashboard. A merge is the human's only once checks are green (or the repo runs no CI, `ci` False), and a live worker's PR
+    for this dashboard, and gated: a live worker's PR that athena's gate (its DONE report, then HQ's review at its head) still holds. A merge is the human's only once checks are green (or the repo runs no CI, `ci` False), and a live worker's PR
     only once it reported DONE and HQ's review passed at its head. `posted`: when it was posted in #open-prs. `channel`: config
     open_prs_channel is set, so a PR is sent for review only once it has a reviewer requested AND was posted there: until then it is
     the human's move, `not sent for review`, whatever half is done. Without a channel, a requested reviewer alone sends it, and a PR
@@ -288,7 +288,16 @@ def move(p: dict, live: bool, human_merge: bool, review=None, reported=False, ci
         if kind in ("merged", "closed"):
             section = "done"
         return {"label": label, "kind": kind, "needs": needs, "human_merge": human_merge, "who": "you" if needs else WHO.get(kind, "nobody"),
-                "what": label, "section": section}
+                "what": label, "section": section, "gated": held_by_gate()}
+
+    def held_by_gate():
+        """athena's gate holds this live worker's PR, whatever its checks read: an item on it carries no send buttons (dash view)."""
+        if not live:
+            return False
+        if not reported:
+            return True
+        verdict = review if isinstance(review, dict) else {}
+        return not (same_head(verdict.get("head"), p.get("head")) and verdict.get("verdict") == "pass")
     if p.get("state") == "MERGED":
         return out("merged", "merged", False)
     if p.get("state") == "CLOSED":
