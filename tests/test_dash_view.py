@@ -1212,10 +1212,6 @@ class OpenPRs(DashCase):
         self.assertTrue(len(s.posted) == 1 and s.posted["acme/api#7"] == 4, s.posted)
 
 
-if __name__ == "__main__":
-    import unittest
-    unittest.main()
-
 
 class NeededFromYou(DashCase):
     """Every item in Needs you says what it needs from the human, and one tied to a PR carries that PR's buttons."""
@@ -1301,6 +1297,28 @@ class NeededFromYou(DashCase):
         self.assertEqual(self.row_pills(v, "ask-a1"), "done")
         self.assertIsNone(v.actionable.get("pr:acme/web#20"))
 
+    def test_a_pr_the_view_holds_back_lends_no_buttons(self):
+        """Stacked on an open PR, it is never the human's move; dismissed from Awaiting review, it stays off: the item gets none."""
+        a = item("a1", "request", "you", "Itay", "Itay: rule name on session", FIXTURE_NOW - 60)
+        a.pr, a.need = "acme/web#20", "Answer Itay"
+        s = Snapshot(asks=[a], hooks={}, watch=Watch(ts=FIXTURE_NOW, prs={"acme/web#19": self.approved(19), "acme/web#20": self.approved()}))
+        s.stacks = [Stack(repo="acme/web", prs=[19, 20])]
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertIn("pr-acme-web-20", [it.id for it in v.in_progress], "held behind #19")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "done")
+        self.assertNotIn("pr:acme/web#20", v.actionable, "the server refuses a go for it")
+        p = awaiting_pr(20, "main", "no reviewer requested", "unrequested", True)
+        p.move.athena_merges = True
+        s = posted_snapshot(["acme/web#20"], p)
+        s.asks, s.dismissed = [a], {"acme/web#20": state.Dismissal(head="sha20", review="posted in #open-prs")}
+        v = build(s, FIXTURE_NOW, "acme")
+        self.assertEqual(v.awaiting, [], "dismissed")
+        self.assertEqual(self.row_pills(v, "ask-a1"), "done")
+
+    def test_a_result_athena_moves_next_still_says_read_it(self):
+        r = item("a1", "result", "athena", "Report", "The report", FIXTURE_NOW - 60)
+        self.assertEqual(find(build(Snapshot(asks=[r]), FIXTURE_NOW, "").ready, "a1").need, "read it, then mark it Done")
+
     def test_clicking_it_queues_the_pr_rows_auto_merge_and_the_full_view_shows_both(self):
         d = self.dir()
         write(d / state.ASKS, f'{{"next": 2, "items": [{self.ITEM}]}}')
@@ -1318,3 +1336,7 @@ class NeededFromYou(DashCase):
         got = queued(d)
         self.assertTrue(len(got) == 1 and got[0].item == "pr:acme/web#20" and got[0].option == "auto-merge", got)
         self.assertIn('"head":"8d1c2b3a4f5e"', (d / state.ACTIONS).read_text(), "bound to the head, as the PR row's answer is")
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

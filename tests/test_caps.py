@@ -122,6 +122,14 @@ class Needs(Case):
         self.assertEqual(items.edit(item["id"], next="athena", need="")["next"], "athena")
         self.assertNotIn("need", items.load()["items"][0], "an empty --need clears it")
 
+    def test_an_item_filed_before_the_rule_still_takes_a_body_or_why(self):
+        store.write_json(store.path("needs-you.json"), {"next": 2, "items": [
+            {"id": "a1", "kind": "request", "text": "Old", "name": "Old", "next": "you", "log": []}]})
+        self.assertEqual(items.edit("a1", body="more", why="because")["body"], "more")
+        self.assertEqual([i["id"] for i in items.missing_needs()], ["a1"], "still listed until it says what it needs")
+        with self.assertRaises(UserError):
+            items.edit("a1", kind="incident")
+
     def test_the_cli_takes_need(self):
         out = self.cli("item", "add", "Itay: rule name on session", "--kind", "request", "--next", "you")
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)

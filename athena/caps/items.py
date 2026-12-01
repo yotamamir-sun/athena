@@ -416,7 +416,8 @@ def edit(item_id, now=None, **fields) -> dict:
         if item.get("stakes") and item.get("auto") and fields.get("auto") is not True:
             item.pop("auto")
         _check_default(item)
-        _check_need(item)  # nothing is saved: the item as it was stays on disk
+        if {"next", "kind", "need", "options"} & set(changed):  # what can break the rule; a body or why edit on an item filed before
+            _check_need(item)  # it still goes through, and check-needs lists it. Refused: nothing is saved, the item stays as it was
         item.pop("snooze", None)
         _log(item, "edited: " + ", ".join(changed), now)
         save(data)

@@ -367,7 +367,10 @@ def place_items(v: View, s: Snapshot, now: float):
             rows[it.id] = it
     merged = merged_prs(s)
     prs = pr_index(s)
-    pr_rows = {it.actions.item: it.actions for it in v.needs_you + v.awaiting if it.actions is not None and it.actions.for_pr}
+    pr_rows = {it.actions.item: it for it in v.needs_you + v.awaiting if it.actions is not None and it.actions.for_pr}
+    # A PR whose own row the view holds back (stacked on an open PR, dismissed from Awaiting review) carries nothing either.
+    held = {pr_key(it.raw_pr.url) for it in v.needs_you + v.in_progress + v.awaiting_rows
+            if it.raw_pr is not None and (it.moved or it.waits_on) and PILL_ITEM + pr_key(it.raw_pr.url) not in pr_rows}
     for a in s.asks:
         title, _ = a.title()
         it = Item(id="ask-" + a.id, name=a.name or "Untitled item", href="/item/" + a.id, call=inline(without_name(title, a.name)),
@@ -435,7 +438,7 @@ def place_items(v: View, s: Snapshot, now: float):
                 row.finds += it.finds  # its ticket stays the ledger's `linear`: a worker's name is not a ticket
                 continue
         if a.kind == "result" or a.next == "you":
-            carry(it, a, prs, pr_rows, v.open_prs)
+            carry(it, a, prs, pr_rows, held, v.open_prs)
         if a.kind == "result":
             v.ready.append(it)
         elif a.next == "you":
@@ -457,17 +460,19 @@ def pr_index(s: Snapshot) -> dict:
     return out
 
 
-def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, open_prs: bool):
+def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, held: set, open_prs: bool):
     """An item tied to a PR carries the buttons that PR's own row has (or would have, were it the human's move and shown), never its
     Dismiss, Discuss or Reply: the item has its own. Its need line is its own need, else what the PR's state asks, else a decision's
-    options, else that athena never said. A decision's options are its answer: it carries nothing."""
+    options, else that athena never said. A decision's options are its answer: it carries nothing. A PR with no row of its own (a
+    live worker's) carries what its row would have, when its move is the human's; one whose row the view holds back, nothing."""
     key = a.pr.lower() if a.pr else ""
     p = prs.get(key)
     if key and a.kind != "decision":
         found = pr_rows.get(PILL_ITEM + key)
         if found is not None:
-            c = replace(found)
-        elif p is not None and p.move.needs:
+            c = replace(found.actions)
+            p = found.raw_pr if found.raw_pr is not None and found.raw_pr.move is not None else p
+        elif p is not None and p.move.needs and key not in held:
             c = pr_actions(Item(raw_pr=p), p.move, open_prs)
         else:
             c = None
@@ -478,6 +483,8 @@ def carry(it: Item, a: Ask, prs: dict, pr_rows: dict, open_prs: bool):
     it.need = a.need or (pr_need(p.move, it.carried) if it.carried is not None and p is not None else "")
     if not it.need and a.kind == "decision" and a.options:
         it.need = "Your call: " + either([o.label for o in a.options])
+    if not it.need and a.kind == "result" and a.next != "you":
+        it.need = "read it, then mark it Done"  # a result is for the human to read, whoever moves next
     it.need = it.need or NEED_UNSTATED
 
 
