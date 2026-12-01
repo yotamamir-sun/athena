@@ -43,11 +43,23 @@ there are any.
 A PR athena follows has its own row, with buttons that fit whose move it is: Review + post (or Request reviewers),
 Auto-merge, Merge, Re-check, Open PR (see the athena skill, "Buttons on a Needs you PR row"). An item filed with `--pr`
 shows the same buttons (a decision too, beside its own options), on its row under its need line and in its full view's
-Needed from you section. They show
-while the PR's state offers them: from its Needs you or Awaiting review row, or, for a PR with no row of its own (a
-live worker's), from its state when the move is the human's. A PR whose row the view holds back (stacked on an open
-PR, or dismissed from Awaiting review) lends none. The item keeps its own Done and Snooze. Dismiss,
-Discuss and Reply stay with the PR's row.
+Needed from you section, whatever its kind (request, result, decision, promise). They come from its Needs you or Awaiting
+review row, or, for a PR whose row is elsewhere (In flight while its checks run or its worker is on it, or no row at all),
+from what that row would offer. Beside them it carries the send buttons the PR's own state still lacks, whoever's move
+the PR's state says it is: Review + post while it is not posted in #open-prs (where a channel is set), Request
+reviewers once it is posted (or with no channel) while it needs a review and nobody is asked, and Auto-merge while it is
+off where athena merges. A PR whose checks fail, with changes requested, a draft, already set to merge, or held by
+athena's gate (its live worker has not reported DONE, or HQ's review has not passed at its head, whatever its
+checks read: the move's `gated`) sends nothing.
+Merge and Re-check stay as the PR's row offers them. A PR whose row the view holds back (stacked on an open PR, or
+dismissed from Awaiting review) lends none. The item keeps its own Done and Snooze. Dismiss, Discuss and Reply stay
+with the PR's row.
+
+`athena item add` and `athena item edit` refuse a `--need` that names a PR button (Review + post, Request reviewers,
+Auto-merge, Merge, Re-check) the item's row would not show, saying why: "--need names a button the dash does not show
+for acme/web#20: no Auto-merge, as a human merges in acme/web". The PR's state is the dash's own (watch.json and the PRs
+athena follows), so a PR athena does not follow offers none. A Merge that starts a sentence or follows a colon ("Merge it on
+GitHub", "Approved: Merge it on GitHub") is the verb, not the button.
 
 A click on one of them queues exactly what the PR's row would: an answer whose item is `pr:<owner/repo#n>`, with the
 PR head for Auto-merge and Merge, so HQ handles it the same way. Once one is queued, the item's row says so ("auto-merge

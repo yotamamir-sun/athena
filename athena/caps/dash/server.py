@@ -528,13 +528,7 @@ def _overlay(snap):
     """athena's own reading: each live worker's dead Claude, usage limit, stopped process or report from its transcript, which its
     hook file alone can't say; and the PRs it follows as its follow capability last found them (run/follow.json), which watch.json
     only copies once a watch loop."""
-    from athena.kernel import store
-    followed = store.read_dict(store.path("run", "follow.json"))
-    if isinstance(followed.get("prs"), dict) or isinstance(followed.get("review_requests"), list):
-        fresh = state.parse_watch({"prs": followed.get("prs") or {}, "review_requests": followed.get("review_requests") or []})
-        if snap.watch is None:
-            snap.watch = state.Watch(ts=state.n_(followed, "ts"))
-        snap.watch.prs, snap.watch.review_requests = fresh.prs, fresh.review_requests
+    _overlay_followed(snap)
     try:
         from athena.kernel import caps
         status = caps.get("status")
@@ -550,6 +544,27 @@ def _overlay(snap):
             hook.state = r["state"]
             if r.get("state_source") in ("transcript", "filed") and isinstance(r.get("report"), dict):
                 hook.report = state.parse_report(r["report"])
+
+
+def _overlay_followed(snap):
+    """The PRs athena follows as its follow capability last found them (run/follow.json), which watch.json only copies once a loop."""
+    from athena.kernel import store
+    followed = store.read_dict(store.path("run", "follow.json"))
+    if isinstance(followed.get("prs"), dict) or isinstance(followed.get("review_requests"), list):
+        fresh = state.parse_watch({"prs": followed.get("prs") or {}, "review_requests": followed.get("review_requests") or []})
+        if snap.watch is None:
+            snap.watch = state.Watch(ts=state.n_(followed, "ts"))
+        snap.watch.prs, snap.watch.review_requests = fresh.prs, fresh.review_requests
+
+
+def unoffered(item: dict, now=None) -> list:
+    """Each PR button `item`'s need names that its row on the live dash would not show, with why (view.unoffered): `athena item add`
+    and `edit` refuse such a need, so the human never reads an ask without its button. The PRs are as the dash reads them."""
+    from athena.kernel import store
+    snap = state.Store(store.state_dir()).load()
+    _overlay_followed(snap)
+    a = state.parse_asks({"items": [{**item, "id": item.get("id") or "new", "text": item.get("text") or "-"}]})
+    return view.unoffered(snap, a[0], time.time() if now is None else now) if a else []
 
 
 SESSION_KIND = {"hq": "the chief of staff", "orphan": "left behind", "other": "not athena's"}

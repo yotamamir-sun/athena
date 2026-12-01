@@ -141,6 +141,7 @@ class Move:
     kind: str = ""
     needs: bool = False
     athena_merges: bool = False  # human_merge is false: athena merges on the human's go. A move without it counts as human-merged
+    gated: bool = False  # a live worker's PR athena's gate still holds (its DONE report, then HQ's review): whatever its checks read
 
 
 @dataclass
@@ -444,7 +445,8 @@ def parse_pr(m) -> Optional[PR]:
         p.reviews = {k: v.upper() for k, v in m["reviews"].items() if isinstance(k, str) and k and isinstance(v, str)}
     mv = o_(m, "move")
     if mv is not None and s_(mv, "label"):
-        p.move = Move(label=s_(mv, "label"), kind=s_(mv, "kind"), needs=truthy(mv.get("needs")), athena_merges=mv.get("human_merge") is False)
+        p.move = Move(label=s_(mv, "label"), kind=s_(mv, "kind"), needs=truthy(mv.get("needs")), athena_merges=mv.get("human_merge") is False,
+                      gated=mv.get("gated") is True)
     return p
 
 
