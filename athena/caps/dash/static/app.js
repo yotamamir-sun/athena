@@ -469,9 +469,12 @@ const events = new EventSource("/events");
 const boot = document.querySelector('meta[name="athena-boot"]')?.content;
 // A restarted dash has a new token and maybe new files: a page from before it reloads, once per start.
 events.addEventListener("boot", (e) => boot && e.data !== boot && location.reload());
-// A full view takes its own <main> again on each push: the server's is the main page's.
+// A full view takes its own <main> again on each push: the server's is the main page's. The Tickets view keeps its
+// ?view (board or list).
 async function refresh() {
-  const r = await fetch(location.pathname + "?fragment=1", { headers: { Accept: "text/html" } }).catch(() => null);
+  const url = new URL(location.href);
+  url.searchParams.set("fragment", "1");
+  const r = await fetch(url.pathname + url.search, { headers: { Accept: "text/html" } }).catch(() => null);
   if (r?.ok) render(await r.text());
 }
 // The search page's results are its own: a push of the main page's <main> would replace them (and did, at once, since

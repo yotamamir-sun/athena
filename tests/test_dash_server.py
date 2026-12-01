@@ -224,7 +224,7 @@ class Actions(DashCase):
             ("an unknown item", '{"item": "a99", "option": "yes"}', None, 422),
             ("an option it lacks", '{"item": "a5", "option": "maybe"}', None, 422),
             ("× on a question", '{"item": "a5", "option": "dismiss"}', None, 422),
-            ("Reply on a note", '{"item": "a4", "text": "hi"}', None, 422),
+            ("an option on a note", '{"item": "a4", "option": "yes"}', None, 422),  # a note takes a Reply (every item does), no option
             ("a retired worker", '{"item": "w-abc-098", "discuss": true}', None, 422),
             ("an option on a worker", '{"item": "w-abc-101", "option": "yes"}', None, 422),
             ("undo with an item", '{"seq": 1, "undo": true, "item": "a5"}', None, 400),
@@ -319,10 +319,10 @@ class Actions(DashCase):
         self.assertTrue(a1.take_rec is not None and a1.take_rec.id == "later" and a1.snooze and not a1.done and a1.open == "/item/a1", a1)
         a5 = v.actionable.get("a5")
         self.assertTrue(a5 is not None and not a5.row_options() and a5.take_rec.label == "Close it", f"its options are its full view's: {a5}")
-        # A result: Done, Snooze and Open; no answer for athena.
+        # A result: Done, Snooze, Open and Reply (every item replies to HQ); no option for athena.
         n = v.actionable.get("a3")
-        self.assertTrue(n is not None and n.done and n.snooze and not n.discuss and not n.reply and not n.rule and n.take_rec is None,
-                        f"a result: {n}")
+        self.assertTrue(n is not None and n.done and n.snooze and not n.discuss and n.reply and not n.hides and not n.rule and
+                        n.take_rec is None, f"a result: {n}")
         # A default athena applied on its own: Done or Undo.
         n = v.actionable.get("a8")
         self.assertTrue(n is not None and n.done and n.undo == "Re-run" and n.allows(state.UNDO_DEFAULT, "", False), f"an applied default: {n}")
@@ -464,8 +464,8 @@ class AwaitingActions(DashCase):
             ('{"item": "pr:acme/web#907; rm -rf", "option": "recheck"}', 400),
             ('{"item": "pr:https://github.com/acme/web/pull/907", "option": "recheck"}', 400),
             ('{"item": "pr:acme/web#0", "option": "recheck"}', 400),
-            ('{"item": "pr:acme/web#907", "discuss": true}', 422),
-            ('{"item": "pr:acme/web#907", "text": "fix it"}', 422),
+            ('{"item": "pr:acme/web#906", "discuss": true}', 422),  # no ticket's: #907 is ABC-452's, whose ticket answers for it
+            ('{"item": "pr:acme/web#906", "text": "fix it"}', 422),
             ('{"item": "pr:acme/web#907", "option": "merge"}', 422),
             ('{"item": "w-abc-101", "option": "recheck"}', 422),
             ('{"item": "a5", "option": "recheck"}', 422),
@@ -754,7 +754,7 @@ class FullView(DashCase):
         # A result's report; an item on a worker shows the worker's row; one resolved here can be reopened, and offers no answers any more.
         _, a3 = get(base, "/item/a3")
         self.assertIn("<h2>Report</h2>", a3, a3)
-        self.assertNotIn('class="acts bar"', a3, a3)
+        self.assertIn('<div class="acts bar" data-item="a3"><button type="button" class="pill" data-reply>', a3, "Reply, and no option")
         _, a4 = get(base, "/item/a4")
         self.assertIn('<span class="name">Billing page empty state</span> <span class="label">done, athena reviewing</span>', a4,
                       f"a4's workers and PR {between(a4, '<h2>Workers', '</section>')}")
@@ -796,7 +796,7 @@ class FullView(DashCase):
             ('{"item": "a1", "text": "after, and always", "rule": true}', 202),
             ('{"item": "a1", "discuss": true, "rule": true}', 422),  # a rule goes with an answer
             ('{"item": "a1", "option": "fifth"}', 422),
-            ('{"item": "a3", "text": "merge it"}', 422),  # a result: nothing to answer
+            ('{"item": "a3", "option": "merge"}', 422),  # a result: no option to answer (a Reply it takes, as every item)
             ('{"item": "w-abc-101", "text": "rebase", "rule": true}', 422),
             ('{"item": "a8", "option": "undo-default"}', 202),
             ('{"item": "a5", "option": "undo-default"}', 422),  # no default applied there

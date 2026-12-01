@@ -9,19 +9,27 @@ A ticket is a Linear id such as PLT-1234. It comes from, in order of trust:
 - a PR title that starts with one ("PLT-1234: ...", "[PLT-1234] ...");
 - a branch name (you/plt-1234-short, plt1234) or an id written in a PR title or an item's text, once one of the sources above
   has shown its team prefix (PLT): so "UTF-8" or a branch named fix-2 is never a ticket.
-A worker with none of these (athena's own, such as athena-tickets) has no ticket."""
+A worker with none of these (athena's own, such as athena-tickets) has no ticket.
+
+Each ticket sits in one stage of the board, left to right (STAGES): Filed, In progress, In review, Approved / queued, Merged; and
+answers (Reply, Discuss) for one row of the main screen, its target: its newest open item, else its PR's row, else its worker's."""
 import re
 from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Set
 
 from athena.caps.dash.state import PR, Snapshot, pr_key
-from athena.caps.dash.view import DONE_WINDOW, Part, View, pr_from_report, pr_number_of, status_split
+from athena.caps.dash.view import DONE_WINDOW, PILL_ITEM, Actions, Part, View, pr_from_report, pr_number_of, status_split
 
 _TEXT = re.compile(r"(?<![A-Za-z0-9-])([A-Z]{2,6})-([0-9]{1,7})(?![A-Za-z0-9])")
 _LEAD = re.compile(r"^\s*(?:\[([A-Za-z]{2,6})-([0-9]{1,7})\]|([A-Za-z]{2,6})-([0-9]{1,7})\s*:)")
 _BRANCH = re.compile(r"(?:^|/)([A-Za-z]{2,6})-?([0-9]{1,7})(?=$|[-_/.])")
-_LINEAR = re.compile(r"https://linear\.app/[A-Za-z0-9_-]+/issue/([A-Za-z]{2,6})-([0-9]{1,7})")
+_LINEAR = re.compile(r"https://linear\.app/([A-Za-z0-9_-]+)/issue/([A-Za-z]{2,6})-([0-9]{1,7})")
 _ROW_TICKET = re.compile(r"^[a-z]{2,6}-[1-9][0-9]{0,6}$")
+
+# The board's columns, left to right: (key, heading).
+STAGES = (("filed", "Filed"), ("progress", "In progress"), ("review", "In review"), ("approved", "Approved / queued"),
+          ("merged", "Merged"))
+_ORDER = {k: i for i, (k, _) in enumerate(STAGES)}
 
 
 def norm(prefix: str, number: str) -> str:
@@ -50,7 +58,17 @@ def from_title_lead(title: str) -> Set[str]:
 
 
 def from_links(text: str) -> Set[str]:
-    return {t for t in (norm(m.group(1), m.group(2)) for m in _LINEAR.finditer(text or "")) if t}
+    return {t for t in (norm(m.group(2), m.group(3)) for m in _LINEAR.finditer(text or "")) if t}
+
+
+def workspace_of(asks) -> str:
+    """The Linear workspace an item's link names, for a page with none set: the first one found."""
+    for a in asks:
+        for text in [link.url for link in a.links] + [a.text, a.body]:
+            m = _LINEAR.search(text or "")
+            if m:
+                return m.group(1)
+    return ""
 
 
 def from_text(text: str, known: Set[str]) -> Set[str]:
@@ -93,6 +111,17 @@ class TicketPR:
     waits_on: str = ""  # "#n": the open PR this one is stacked on
     split: List[Part] = field(default_factory=list)
     branch: str = ""
+    approved: bool = False  # GitHub's review decision, or its move, says approved
+    auto_merge: bool = False
+    queued: bool = False  # in the merge queue
+
+    def stage(self) -> str:
+        """An open or draft PR's stage on the board; empty for one merged, closed or unknown."""
+        if self.state == "draft":
+            return "progress"
+        if self.state == "open":
+            return "approved" if self.approved or self.auto_merge or self.queued else "review"
+        return ""
 
 
 @dataclass
@@ -118,6 +147,9 @@ class Ticket:
     items: List[str] = field(default_factory=list)  # open items that name it
     when: float = 0.0
     active: bool = False
+    stage: str = "filed"  # its board column (STAGES)
+    target: str = ""  # the row its Reply and Discuss answer: an item's id, pr:<owner/name#n> or w-<worker>
+    session: str = ""  # its live worker's Rex session, which Show brings to the front
 
     def search(self) -> str:
         parts = [self.id, self.title, self.worker, self.state] + [p.text for p in self.prs] + [b.name for b in self.branches]
@@ -132,6 +164,10 @@ class Index:
     by_worker: Dict[str, Set[str]] = field(default_factory=dict)
     by_pr: Dict[str, Set[str]] = field(default_factory=dict)
     by_item: Dict[str, Set[str]] = field(default_factory=dict)
+    answers: Dict[str, Actions] = field(default_factory=dict)  # each shown ticket's target: its Reply and Discuss
+
+    def column(self, stage: str) -> List[Ticket]:
+        return [t for t in self.shown if t.stage == stage]
 
     def of_row(self, it) -> List[str]:
         """The tickets a main screen row belongs to: by its worker, its PR and its item."""
@@ -180,7 +216,7 @@ def _strip_lead(title: str) -> str:
 
 
 def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index:
-    linear_workspace = linear_workspace or s.linear_workspace
+    linear_workspace = linear_workspace or s.linear_workspace or workspace_of(s.asks)
     # Every PR athena knows of, newest reading last: a retired worker's from history, a live one's from the watch, a report's,
     # then the PRs athena follows.
     prs: Dict[str, PR] = {}
@@ -264,6 +300,8 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
                 tk.worker, tk.active = w.name, True
                 row = rows.get("w-" + w.name)
                 tk.worker_label = row.label if row is not None else "live"
+                session = s.sessions.get(w.name) or {}
+                tk.session = str(session.get("id") or "") if session.get("seen") is not False else ""
             if w.branch and w.name not in has_pr:
                 tk.branches.append(Branch(repo=_repo(w.repo), name=w.branch, worker=w.name))
     for k in sorted(prs, key=lambda k: (k.split("#")[0], pr_number_of(k))):
@@ -272,7 +310,9 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
             tk = ticket(t)
             tp = TicketPR(key=k, url=p.url, text=k.split("/", 1)[-1], title=_strip_lead(p.title), state=_pr_state(p), checks=p.checks,
                           review={"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested"}.get(p.review, ""),
-                          waits_on=waits.get(k, ""), branch=p.branch, label=labels.get(k, p.move.label if p.move else ""))
+                          waits_on=waits.get(k, ""), branch=p.branch, label=labels.get(k, p.move.label if p.move else ""),
+                          approved=p.review == "APPROVED" or (p.move is not None and p.move.kind in ("approved", "queued")),
+                          auto_merge=p.auto_merge, queued=p.queued)
             if tp.state == "open":
                 tp.split = status_split(p, k, v.posted)
                 tk.active = True
@@ -289,12 +329,58 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
                 tk.items.append(a.id)
                 tk.active = True
             tk.when = max(tk.when, a.updated, a.created)
+    asks = {a.id: a for a in s.asks}
     for tk in idx.tickets.values():
         tk.state, tk.icon = _state(tk)
         tk.title = tk.title or tk.id
+        tk.stage = stage(tk)
+        tk.target = target(tk, asks)
+        if tk.stage == "approved" and tk.state == "in review":
+            tk.state = _approved_word(tk)
     idx.shown = sorted((tk for tk in idx.tickets.values() if tk.active or now - tk.when < DONE_WINDOW),
                        key=lambda tk: (not tk.active, -tk.when, tk.id))
+    for tk in idx.shown:
+        if tk.target:
+            # A decision takes one answer at a time, from its ticket as from its row.
+            hides = tk.target in asks and asks[tk.target].kind == "decision"
+            idx.answers[tk.target] = Actions(item=tk.target, reply=True, discuss=True, hides=hides)
     return idx
+
+
+def stage(tk: Ticket) -> str:
+    """Its board column, from what athena records: its open PRs, the least far along first (a merged one beside them is
+    behind it); else Merged once one merged; else In progress while it has a live worker, a branch or a PR GitHub has
+    not described; else Filed (named, nobody on it, or its PRs closed unmerged)."""
+    open_ = [p.stage() for p in tk.prs if p.stage()]
+    if open_:
+        return min(open_, key=_ORDER.get)
+    if any(p.state == "merged" for p in tk.prs):
+        return "merged"
+    if tk.worker or tk.branches or any(p.state == "unknown" for p in tk.prs):
+        return "progress"
+    return "filed"
+
+
+def _approved_word(tk: Ticket) -> str:
+    """Why an Approved / queued ticket is there, by its open PRs: in the merge queue, approved, or auto-merge on."""
+    prs = [p for p in tk.prs if p.state == "open"]
+    if all(p.queued for p in prs):
+        return "in merge queue"
+    if all(p.approved for p in prs):
+        return "approved"
+    return "auto-merge on"
+
+
+def target(tk: Ticket, asks) -> str:
+    """The row a ticket's Reply and Discuss answer, as `athena ask queue` names it: its newest open item, else the PR its
+    stage comes from (or its newest PR), else its live worker's row; else none, and its card offers no answer."""
+    if tk.items:
+        return max(tk.items, key=lambda i: (asks[i].created if i in asks else 0, i))
+    if tk.prs:
+        open_ = sorted((p for p in tk.prs if p.stage()), key=lambda p: _ORDER[p.stage()])
+        p = open_[0] if open_ else max(tk.prs, key=lambda p: pr_number_of(p.key))
+        return PILL_ITEM + p.key
+    return "w-" + tk.worker if tk.worker else ""  # a live one's: a retired worker has no row to answer, as on the main screen
 
 
 def _state(tk: Ticket):

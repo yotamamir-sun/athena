@@ -113,6 +113,7 @@ class Server:
         self.view = view.View()
         self.tickets = tickets.Index()
         self.tickets_html = ""
+        self.tickets_list = ""
         self.version = 0
         self.clients = set()
         self.done = threading.Event()
@@ -143,12 +144,14 @@ class Server:
                 tickets.mark(v, idx)
                 html = page.Page(now).main(v)
                 tickets_html = page.Page(now).tickets_main(idx)
+                tickets_list = page.Page(now).tickets_main(idx, "list")
             except Exception as exc:  # noqa: BLE001: the page stays up
                 print(f"render failed, keeping the last good page: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                 return False
             with self._mu:
-                tickets_changed = without_times(tickets_html) != without_times(self.tickets_html)
-                self.tickets, self.tickets_html = idx, tickets_html  # a push makes an open Tickets view fetch it again
+                tickets_changed = (without_times(tickets_html) != without_times(self.tickets_html) or
+                                   without_times(tickets_list) != without_times(self.tickets_list))  # a split shows on the list only
+                self.tickets, self.tickets_html, self.tickets_list = idx, tickets_html, tickets_list  # a push makes an open Tickets view fetch it again
                 if without_times(html) == without_times(self.main) and self.version and not tickets_changed:
                     self.view = v  # the same page, but answers are checked against the newest view
                     return False
@@ -173,10 +176,10 @@ class Server:
         with self._mu:
             return self.main, self.view, self.version
 
-    def ticket_index(self):
-        """The last good ticket index and its rendered Tickets view."""
+    def ticket_index(self, mode="board"):
+        """The last good ticket index and its rendered Tickets view: the board, or the list."""
         with self._mu:
-            return self.tickets, self.tickets_html
+            return self.tickets, self.tickets_list if mode == "list" else self.tickets_html
 
     # The human's answers
 
@@ -252,6 +255,8 @@ class Server:
             raise HTTPError(400, "a head goes with a go or an auto-merge only")
         _, v, _ = self.snapshot()
         acts = v.actionable.get(item)
+        if (acts is None or not acts.allows(option, text, discuss)) and (text_given or discuss):
+            acts = self.ticket_index()[0].answers.get(item)  # a ticket's Reply and Discuss, for its item, PR or worker row
         if acts is None or not acts.allows(option, text, discuss):
             raise HTTPError(422, "the page does not offer that answer")
         if rule and (not acts.rule or discuss):
@@ -640,7 +645,7 @@ class Handler(BaseHTTPRequestHandler):
                 html = page.Page(d.now()).page(v, self._scheme(query), d.token, d.boot, ticket)
                 return self._send(200, html, headers={"Cache-Control": "no-store"})
             if path == "/tickets":
-                _, body = d.ticket_index()
+                _, body = d.ticket_index("list" if (query.get("view") or [""])[0] == "list" else "board")
                 html = body if (query.get("fragment") or [""])[0] == "1" else page.Page(d.now()).tickets_page(body, self._scheme(query), d.token, d.boot)
                 return self._send(200, html, headers={"Cache-Control": "no-store"})
             if path == "/healthz":

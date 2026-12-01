@@ -159,41 +159,76 @@ class Page:
         return (f"{self.head('Tickets · athena', scheme, token, boot, here='tickets')}\n"
                 f'<main class="full tickets" data-view="tickets">{body}</main>\n{self.foot(boot)}')
 
-    def tickets_main(self, idx) -> str:
-        """Each ticket athena tracks, a line per PR and per branch with no PR yet. Selecting one opens the main screen filtered to
-        it."""
-        body = (f'<ul>{"".join(self.ticket(t) for t in idx.shown)}</ul>' if idx.shown else
-                '<p class="empty">No tickets: none of the workers, PRs or items names one.</p>')
+    def tickets_main(self, idx, mode="board") -> str:
+        """Each ticket athena tracks: on a board, a column per stage left to right (tickets.STAGES), or as a list (?view=list).
+        Each says its worker, its Linear issue and its PRs, and answers HQ (Reply, Discuss); selecting one opens the main screen
+        filtered to it."""
+        from athena.caps.dash.tickets import STAGES
+        board = mode != "list"
+        toggle = ('<nav class="view-toggle" aria-label="Show the tickets as">'
+                  f'<a href="/tickets"{" aria-current=" + chr(34) + "page" + chr(34) if board else ""}>Board</a>'
+                  f'<a href="/tickets?view=list"{"" if board else " aria-current=" + chr(34) + "page" + chr(34)}>List</a></nav>')
+        if not idx.shown:
+            body = '<p class="empty">No tickets: none of the workers, PRs or items names one.</p>'
+        elif board:
+            cols = []
+            for key, name in STAGES:
+                cards = idx.column(key)
+                inner = f'<ul>{"".join(self.ticket(t, card=True) for t in cards)}</ul>' if cards else '<p class="empty">None.</p>'
+                cols.append(f'<section class="stage" data-stage="{e(key)}" aria-labelledby="h-stage-{e(key)}">'
+                            f'<h3 id="h-stage-{e(key)}">{e(name)} <span class="count">{len(cards)}</span></h3>{inner}</section>')
+            body = f'<div class="board">{"".join(cols)}</div>'
+        else:
+            body = f'<ul>{"".join(self.ticket(t) for t in idx.shown)}</ul>'
         return ('<span hidden data-title="Tickets · athena"></span>\n<p class="back"><a href="/">← all items</a></p>\n'
-                f'<section class="group tickets" aria-labelledby="h-tickets">\n<h2 id="h-tickets">Tickets <span class="count">'
-                f'{len(idx.shown)}</span></h2>\n{body}\n</section>\n')
+                f'<section class="group tickets{" on-board" if board else ""}" aria-labelledby="h-tickets">\n<h2 id="h-tickets">Tickets '
+                f'<span class="count">{len(idx.shown)}</span>{toggle}</h2>\n{body}\n</section>\n')
 
-    def ticket(self, t) -> str:
+    def ticket(self, t, card=False) -> str:
+        """A ticket's row on the list, or its card on the board (no status split there: its column says where it stands)."""
         line = (f'<p class="line"><span class="name"><a href="/?ticket={e(t.id)}" aria-label="Show {e(t.id)}\'s items, PRs and worker">'
-                f'{e(t.id)}</a></span>' + (f' <span class="call">{e(t.title)}</span>' if t.title != t.id else ""))
+                f'{e(t.id)}</a></span>' + (f' <span class="call">{e(t.title)}</span>' if t.title != t.id and not card else ""))
         if t.when:
             line += f'<time class="when" data-ts="{f0(t.when)}" data-short datetime="{iso(t.when)}">{e(self.short(t.when))}</time>'
         line += "</p>"
+        if card and t.title != t.id:
+            line += f'\n<p class="title">{e(t.title)}</p>'
         meta = f'<p class="meta"><span class="label">{e(t.state)}</span>'
         if t.worker:
             meta += f'<span class="worker">{e(t.worker)} · {e(t.worker_label)}</span>'
         if t.items:
             meta += f'<span>{len(t.items)} open item{"s" if len(t.items) > 1 else ""}</span>'
-        if t.url:
-            meta += f'<a class="ticket" href="{u(t.url)}">Linear</a>'
         meta += "</p>"
-        lines = "".join(self.ticket_pr(p) for p in t.prs)
+        lines = "".join(self.ticket_pr(p, split=not card) for p in t.prs)
         for b in t.branches:
             lines += (f'<li class="branch"><span class="kind">branch</span> <span class="code">{e(b.name)}</span>'
                       f'{f" <span>{e(b.repo)}</span>" if b.repo else ""} <span class="state none">no PR yet</span></li>')
         prs = f'<ul class="ticket-prs" aria-label="Its PRs and branches">{lines}</ul>' if lines else ""
-        return (f'<li id="t-{e(t.id.lower())}" class="item ticket-row has-view" data-search="{e(t.search())}">\n'
+        cls = "item ticket-card has-view" if card else "item ticket-row has-view"
+        return (f'<li id="t-{e(t.id.lower())}" class="{cls}" data-search="{e(t.search())}" data-stage="{e(t.stage)}">\n'
                 f'<svg class="icon{" badge" if t.icon in BADGES else ""}" viewBox="-12 -12 24 24" aria-hidden="true"><use href="#i-{e(t.icon)}"/>'
-                f'</svg>\n<div class="body">\n{line}\n{meta}{prs}\n</div>\n</li>')
+                f'</svg>\n<div class="body">\n{line}\n{meta}{prs}{self.ticket_acts(t)}\n</div>\n</li>')
 
-    def ticket_pr(self, p) -> str:
-        out = (f'<li class="pr-line">{self.pi("git-merge" if p.state == "merged" else "git-pull-request")}<a href="{u(p.url)}">{e(p.text)}</a>'
-               f' <span class="state {e(p.state)}">{e(p.state)}</span>')
+    def ticket_acts(self, t) -> str:
+        """A ticket's own pills: Show its worker's Rex session (as the Rex sessions rows do), its Linear issue, and Discuss and Reply,
+        which answer HQ for its target through the main screen's answer path. Links open in a tab of their own."""
+        out = [f'<div class="acts ticket-acts" data-item="{e(t.target)}"' + (f' data-session="{e(t.session)}"' if t.session else "") + ">"]
+        if t.session:
+            out.append(f'<button type="button" class="pill" data-show-session aria-label="Show {e(t.worker)} in Rex" '
+                       f'data-tip="Show {e(t.worker)}\'s session in Rex">{self.pi("external-link")}{e(t.worker)}</button>')
+        if t.url:
+            out.append(f'<a class="pill" href="{u(t.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open {e(t.id)} in Linear">'
+                       f'{self.pi("external-link")}Linear</a>')
+        if t.target:
+            out.append(f'<button type="button" class="pill" data-discuss data-tip="athena brings {e(t.id)} up in HQ">'
+                       f'{self.pi("message-circle")}Discuss</button>')
+            out.append(f'<button type="button" class="pill" data-reply data-tip="Send HQ a note about {e(t.id)}">{self.pi("send")}Reply…</button>')
+        out.append("</div>")
+        return "".join(out)
+
+    def ticket_pr(self, p, split=True) -> str:
+        out = (f'<li class="pr-line">{self.pi("git-merge" if p.state == "merged" else "git-pull-request")}<a href="{u(p.url)}" '
+               f'target="_blank" rel="noopener noreferrer">{e(p.text)}</a> <span class="state {e(p.state)}">{e(p.state)}</span>')
         if p.title:
             out += f' <span class="title">{e(p.title)}</span>'
         if p.waits_on:
@@ -204,7 +239,7 @@ class Page:
             out += f' <span class="checks {e(p.checks)}">checks {e(CHECKS[p.checks])}</span>'
         if p.state == "draft" and p.review:
             out += f" <span>{e(p.review)}</span>"
-        return out + self.split(p.split) + "</li>"
+        return out + (self.split(p.split) if split else "") + "</li>"
 
     def item_page(self, fv, scheme, token, boot) -> str:
         return (f"{self.head(fv.ask.name + ' · athena', scheme, token, boot)}\n"
@@ -381,21 +416,21 @@ class Page:
                        f'data-tip="Mark it ready and turn on auto-merge">{self.pi("timer")}Auto-merge</button>')
         if a.dismiss:
             out.append(f'<button type="button" class="pill dismiss" data-option="dismiss" aria-label="Dismiss">{self.pi("x")}</button>')
-        if not a.open:
-            if a.discuss:
-                out.append(f'<button type="button" class="pill" data-discuss aria-label="Discuss in Athena">{self.pi("message-circle")}'
-                           '<span class="lbl">Discuss in Athena</span></button>')
-            if a.reply:
-                out.append(f'<button type="button" class="pill" data-reply aria-label="Reply…">{self.pi("send")}<span class="lbl">Reply…</span></button>')
+        if a.discuss and not a.open:
+            out.append(f'<button type="button" class="pill" data-discuss aria-label="Discuss in Athena">{self.pi("message-circle")}'
+                       '<span class="lbl">Discuss in Athena</span></button>')
+        if a.reply:  # on every item's row, one with a full view too: it goes to HQ and never resolves it
+            out.append(f'<button type="button" class="pill" data-reply aria-label="Reply…">{self.pi("send")}<span class="lbl">Reply…</span></button>')
         out.append("</div>")
         return "".join(out)
 
-    def bar(self, a) -> str:
-        """The full view's answers: every option with its label, the rec marked, and Don't ask me this again."""
+    def bar(self, a, options=True) -> str:
+        """The full view's answers: every option with its label, the rec marked, and Don't ask me this again. An item that is no
+        decision offers only Reply (and Undo), not its options."""
         if a is None:
             return ""
         out = [f'<div class="acts bar" data-item="{e(a.item)}"{" data-hides" if a.hides else ""}>']
-        for o in a.options:
+        for o in a.options if options else []:
             rec = a.take_rec is not None and o.id == a.take_rec.id
             out.append(f'<button type="button" class="pill{" rec" if rec else ""}" data-option="{e(o.id)}">{self.pi(o.icon) if o.icon else ""}'
                        f'{e(o.label)}{" <span class=" + chr(34) + "tag" + chr(34) + ">rec</span>" if rec else ""}</button>')
@@ -439,8 +474,8 @@ class Page:
                 if fv.body:
                     out.append(f'<section><h2>Report</h2><div class="md">{fv.body}</div></section>')
                 out.append("\n")
-                if fv.actions.undo:
-                    out.append(f'<section class="brief">{self.bar(fv.actions)}</section>')
+                if fv.actions.undo or fv.actions.reply:
+                    out.append(f'<section class="brief">{self.bar(fv.actions, options=False)}</section>')
         elif fv.body:
             out.append(f'<section><h2>{"The brief" if a.kind == "decision" else "Report"}</h2><div class="md">{fv.body}</div></section>')
         out.append("\n")
