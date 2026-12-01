@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 
 from harness import Case, ROOT
@@ -363,6 +364,56 @@ class View(DashCase):
                 got = {"needs": v.needs_you, "progress": v.in_progress, "done": v.done}[group]
                 self.assertTrue(len(got) == 1 and got[0].label == label and len(v.awaiting) == 0,
                                 f"want {group} {label!r}, got needs={v.needs_you} progress={v.in_progress} done={v.done}")
+
+    def test_a_finished_no_pr_worker_is_ready_for_you_with_done(self):
+        """A worker spawned with --no-pr whose work is complete is the human's to mark Done, live or not: never Needs you."""
+        def no_pr(name):
+            return Worker(name=name, state="live", updated=FIXTURE_NOW, no_pr=True)
+        cases = [
+            ("done", no_pr("a"), Hook(state="done", report=Report(status="DONE")), "ready", "done, no PR"),
+            ("done with concerns", no_pr("b"), Hook(state="done", report=Report(status="DONE_WITH_CONCERNS", concerns=["one"])),
+             "ready", "done with concerns, no PR"),
+            ("idle after DONE", no_pr("c"), Hook(state="idle", last_report=Report(status="DONE")), "ready", "done, no PR"),
+            ("its Claude exited after DONE", no_pr("d"), Hook(state="exited", last_report=Report(status="DONE")), "ready", "done, no PR"),
+            ("blocked", no_pr("e"), Hook(state="blocked", report=Report(status="BLOCKED", concerns=["q"])), "needs", "blocked"),
+            ("working", no_pr("f"), Hook(state="working", last_report=Report(status="DONE")), "progress", "working"),
+            ("the gate gave way", no_pr("g"), Hook(state="idle-unreported", last_report=Report(status="DONE")), "progress",
+             "stopped without a report"),
+            ("without --no-pr, athena reviews", Worker(name="h", state="live", updated=FIXTURE_NOW),
+             Hook(state="done", report=Report(status="DONE")), "progress", "done, athena reviewing"),
+        ]
+        for name, w, hook, group, label in cases:
+            with self.subTest(name):
+                v = build(Snapshot(workers=[w], hooks={w.name: hook}), FIXTURE_NOW, "acme")
+                got = {"ready": v.ready, "needs": v.needs_you, "progress": v.in_progress}[group]
+                others = [it for g in (v.ready, v.needs_you, v.in_progress, v.awaiting, v.done) if g is not got for it in g]
+                self.assertTrue(len(got) == 1 and got[0].label == label and not others,
+                                f"want {group} {label!r}, got ready={v.ready} needs={v.needs_you} progress={v.in_progress}")
+                if group == "ready":
+                    it = got[0]
+                    self.assertEqual([o.id for o in it.actions.row_options()], [view.RETIRE])
+                    self.assertEqual(it.need, view.FINISHED_NEED)
+                    self.assertTrue(v.actionable[f"w-{w.name}"].allows(view.RETIRE), "the server takes its Done")
+                    html = between(render(v), f'<li id="w-{w.name}"', "</li>")
+                    self.assertIn(f'data-item="w-{w.name}"', html)
+                    self.assertIn('data-option="retire"', html)
+                    self.assertIn('>Done</button>', html)
+                    self.assertIn('class="need"', html)
+        concerns = build(Snapshot(workers=[no_pr("b")], hooks={"b": cases[1][2]}), FIXTURE_NOW, "acme").ready[0]
+        self.assertEqual(concerns.detail, "one", "its first concern, with no summary")
+
+    def test_a_queued_done_takes_the_finished_worker_off_the_page_until_it_is_stuck(self):
+        w = Worker(name="a", state="live", updated=FIXTURE_NOW, no_pr=True)
+        hooks = {"a": Hook(state="done", report=Report(status="DONE"))}
+        done = Action(seq=1, ts=FIXTURE_NOW - 60, item="w-a", option=view.RETIRE, status="queued")
+        v = build(Snapshot(workers=[w], hooks=hooks, actions=[done]), FIXTURE_NOW, "acme")
+        self.assertEqual(ids(v.ready + v.needs_you + v.in_progress + v.done), "", "athena has it")
+        stuck = replace(done, ts=FIXTURE_NOW - view.STUCK_AFTER - 1)
+        v = build(Snapshot(workers=[w], hooks=hooks, actions=[stuck]), FIXTURE_NOW, "acme")
+        self.assertTrue(ids(v.ready) == "a" and v.ready[0].sent == view.STUCK_WHY, f"stuck: {v.ready}")
+        talk = Action(seq=1, ts=FIXTURE_NOW - 60, item="w-a", discuss=True, status="queued")
+        v = build(Snapshot(workers=[w], hooks=hooks, actions=[talk]), FIXTURE_NOW, "acme")
+        self.assertEqual(ids(v.ready), "a", "only its Done takes it off")
 
     def test_in_review_is_in_progress(self):
         """A DONE worker's PR that waits on athena's own review is never the human's to merge yet."""

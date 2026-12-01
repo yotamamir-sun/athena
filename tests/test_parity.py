@@ -681,6 +681,31 @@ class DashButtons(Case):
         self.assertEqual((self.entry()["worker"], self.entry()["reply"]), ("w1", "use the staging db"))
         self.assertEqual(self.post({"item": "w-w1", "option": "go"})[0], 422, "no button the row does not show")
 
+    def test_done_on_a_finished_no_pr_worker_queues_its_retire(self):
+        spawn_record("w1", self.tmp, self.tmp, no_pr=True)
+        store.write_json(store.path("workers", "w1.json"), {"state": "done", "ts": time.time(),
+                                                            "report": {"status": "DONE", "head": "abcdef1"}})
+        page = self.main_html()
+
+        def section(key):
+            start = page.find(f'<section class="group {key}"')
+            return page[start:page.find("</section>", start)] if start >= 0 else ""
+        self.assertIn('id="w-w1"', section("ready"), "its row is under Ready for you")
+        self.assertNotIn('id="w-w1"', section("needs"), "never under Needs you")
+        self.assertEqual(self.row_buttons("w-w1"), "retire")
+        self.assertEqual(self.post({"item": "w-w1", "option": "retire"})[0], 202)
+        self.assertEqual(self.queued(), {"item": "w-w1", "status": "queued", "option": "retire"})
+        self.assertNotIn('id="w-w1"', self.main_html(), "athena has it: the row goes")
+        entry = self.entry()
+        self.assertEqual((entry["worker"], entry["option"]), ("w1", {"id": "retire", "label": "Done", "do": "retire"}))
+
+    def test_a_worker_without_no_pr_has_no_done(self):
+        spawn_record("w1", self.tmp, self.tmp)
+        store.write_json(store.path("workers", "w1.json"), {"state": "done", "ts": time.time(),
+                                                            "report": {"status": "DONE", "head": "abcdef1"}})
+        self.assertEqual(self.row_buttons("w-w1"), "")
+        self.assertEqual(self.post({"item": "w-w1", "option": "retire"})[0], 422)
+
     def row_buttons(self, item="pr:o/r#41") -> str:
         """The data-option of each button the page shows for item's row, in order, in whichever group it is."""
         import re

@@ -206,6 +206,57 @@ class Reports(Case):
         self.assertEqual(out.returncode, 1)
         self.assertIn("needs your PR", out.stdout)
 
+    # -- a worker spawned with --no-pr: its work is complete without a PR by design
+
+    def _no_pr_on_github(self):
+        from athena.kernel import ledger
+        self.on_github()
+        (self.stubs / "gh").write_text('#!/bin/sh\necho "no pull requests found for branch \\"t/w\\"" >&2\nexit 1\n')
+        ledger.append("update", NAME, no_pr=True)
+
+    def test_a_no_pr_worker_files_done_with_no_pr_and_the_gate_takes_it(self):
+        self._no_pr_on_github()
+        before = watch.snapshot(caps.CTX, {}, time.time(), fetch=False)
+        self.prompt()
+        out = self.report("--status", "DONE", "--verify", "scripts/test.sh -> pass")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("report filed: DONE", out.stdout)
+        self.assertIn("pr none", out.stdout)
+        stopped = self.stop("Pushed the branch.")
+        self.assertIsNone(stopped["gate"], "the Stop's gate takes it in too")
+        self.assertEqual((stopped["state"], stopped["report"]["status"]), ("done", "DONE"))
+        now = watch.snapshot(caps.CTX, before, time.time(), fetch=False)
+        lines = [line.text for line in watch.diff(before, now)]
+        self.assertFalse([t for t in lines if "->blocked" in t], f"HQ is never rung with ->blocked for it: {lines}")
+        self.assertIn(f"{NAME} report DONE", lines)
+
+    def test_a_no_pr_worker_still_needs_verify_passing_at_its_head(self):
+        self._no_pr_on_github()
+        out = self.report("--status", "DONE", "--verify", "scripts/test.sh -> fail")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("VERIFY", out.stdout)
+        self.assertIn("differs", hooks.refusal("", {"status": "DONE", "verify": "x -> pass", "head": "0" * 40, "pr": ""},
+                                               str(self.path), name=NAME))
+
+    def test_only_its_own_ledger_record_lets_a_done_go_without_a_pr(self):
+        self._no_pr_on_github()
+        spawn_record("other", self.path, self.repo_path, block=False)
+        report = {"status": "DONE", "verify": "x -> pass", "head": self.head(), "pr": ""}
+        self.assertIsNone(hooks.refusal("", report, str(self.path), name=NAME))
+        self.assertIn("--no-pr", hooks.refusal("", report, str(self.path), name="other"))
+        self.assertIn("needs your PR", hooks.refusal("", report, str(self.path)), "no name: no record to read")
+
+    def test_spawn_records_no_pr_in_the_ledger(self):
+        from athena.kernel import ledger
+        self.write_config(worktree_root=str(self.tmp / "wt"))
+        out = self.cli("spawn", "--repo", str(self.repo_path), "--branch", "t/n", "--name", "n", "--prompt", "hi", "--timeout", "0.1",
+                       "--no-fetch", "--no-pr")
+        self.assertIn(out.returncode, (0, 3), out.stdout + out.stderr)
+        self.assertIs(ledger.get("n").get("no_pr"), True)
+        self.cli("spawn", "--repo", str(self.repo_path), "--branch", "t/p", "--name", "p", "--prompt", "hi", "--timeout", "0.1",
+                 "--no-fetch")
+        self.assertNotIn("no_pr", ledger.get("p"), "a worker without the flag has none on record")
+
     # -- a typed line, from a worker started before the command
 
     def test_a_typed_line_still_reaches_the_same_file_and_readers(self):

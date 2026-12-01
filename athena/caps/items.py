@@ -586,6 +586,9 @@ PR_OPTIONS = {"recheck": {"id": "recheck", "label": "Re-check and fix", "do": "r
               "go": {"id": "go", "label": "Merge", "do": "reply"},
               "request-review": {"id": "request-review", "label": "Request reviewers", "do": "reply"},
               "post-open-prs": {"id": "post-open-prs", "label": "Post to #open-prs", "do": "reply"}}
+# A worker's row's own answer: Done on a finished --no-pr worker's row (dash view.RETIRE). HQ merges its branch if need be, then
+# `athena retire <w>`.
+WORKER_OPTIONS = {"retire": {"id": "retire", "label": "Done", "do": "retire"}}
 SENT_TEXT = {"recheck": "re-check sent", "request-review": "review request sent", "go": "merge go sent", "post-open-prs": "posting…",
              "review-post": "review + post sent", "auto-merge": "auto-merge sent"}
 SAME = {"request-review": "review-post"}  # both request the reviewers, as the dash's view.SAME
@@ -659,6 +662,8 @@ def queue(now=None, permissions=False) -> list:
             option = next((o for o in (item or {}).get("options", []) if o.get("id") == answered["option"]), None)
             if answered["option"] == UNDO_DEFAULT and item and item.get("applied"):
                 option = {"id": UNDO_DEFAULT, "label": "Undo " + str(item["applied"].get("label") or ""), "do": "reply"}
+            elif "worker" in entry and answered["option"] in WORKER_OPTIONS:
+                option = dict(WORKER_OPTIONS[answered["option"]])
             elif pill and answered["option"] in PR_OPTIONS:
                 option = dict(PR_OPTIONS[answered["option"]])
                 if answered["option"] in HEADED:

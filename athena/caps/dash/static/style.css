@@ -191,6 +191,9 @@ a.pill { text-decoration: none; } /* Open PR: a link, drawn as its row's other p
 .tip[hidden] { display: none; }
 .pi { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .reply { flex: 1; margin: 0; }
+/* Snooze's choices: in a row they take the place of its pills, as Reply…'s field does; in a full view they follow its word. */
+.snooze-menu { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.item-acts .snooze-menu { gap: 6px; color: var(--muted); font-size: 13.5px; }
 .reply input {
   width: 100%; height: 22px; padding: 0 10px; border: 1px solid var(--muted); border-radius: 11px;
   background: var(--bg); color: var(--ink); font: 500 13px "Instrument Sans", system-ui, sans-serif;

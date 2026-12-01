@@ -70,7 +70,7 @@ def _run(args):
         raise UserError("the hooks capability is off, so no gate would read a report")
     path = _worktree(name)
     report, note = build(args.status, args.verify, args.decision, args.concern, path)
-    why = hooks.refusal("", report, path)
+    why = hooks.refusal("", report, path, name=name)
     if why:
         print(f"not filed: {why}" + (f" ({note})" if note else ""))
         return 1

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from athena.kernel import agents, bus, caps, config, store
+from athena.kernel import agents, bus, caps, config, ledger, store
 
 SUMMARY = "claude code hook events and the report gate (internal)"
 SUMMARY_LIMIT = 300
@@ -123,9 +123,11 @@ def _head(cwd):
     return _git_out(cwd, "rev-parse", "HEAD") if cwd else None
 
 
-def _needs_pr(cwd, brief=None) -> bool:
-    """On GitHub, unless the brief says there is none."""
+def _needs_pr(cwd, brief=None, name=None) -> bool:
+    """On GitHub, unless the worker was spawned with --no-pr (its work is done without one by design), or its brief says none."""
     if "github.com" not in (_git_out(cwd, "remote", "get-url", "origin") or ""):
+        return False
+    if name and store.valid_name(name) and (ledger.get(name) or {}).get("no_pr"):
         return False
     try:
         with open(brief or os.environ.get("ATHENA_BRIEF") or "") as f:
@@ -148,14 +150,15 @@ def started_before_the_command(name) -> bool:
     return isinstance(allow, list) and COMMAND_RULE not in allow
 
 
-def refusal(message, report, cwd, brief=None, typed_ok=False):
+def refusal(message, report, cwd, brief=None, typed_ok=False, name=None):
     """Why this turn may not end yet, or None. BLOCKED, NEEDS_CONTEXT and IN_PROGRESS need nothing but the report.
-    `typed_ok`: a worker started before the command, told it may still type the line."""
-    why = _refusal(message, report, cwd, brief)
+    `typed_ok`: a worker started before the command, told it may still type the line. `name`: the worker, whose ledger record
+    says whether it was spawned with --no-pr."""
+    why = _refusal(message, report, cwd, brief, name)
     return why + (TYPED_FALLBACK if typed_ok else "") if why else None
 
 
-def _refusal(message, report, cwd, brief=None):
+def _refusal(message, report, cwd, brief=None, name=None):
     if report is None:
         if _has_report_line(message):
             return ("That ATHENA-REPORT line doesn't parse as JSON. File the report with the command instead, then end with a short "
@@ -176,9 +179,9 @@ def _refusal(message, report, cwd, brief=None):
     if head and not same_head(report.get("head"), head):
         return (f"The head in your report ({report.get('head') or 'empty'}) differs from this worktree's ({head[:12]}): a commit "
                 "came after it was filed. Push, run VERIFY on that commit, and file the report again.")
-    if head and _needs_pr(cwd, brief) and not str(report.get("pr") or "").startswith("https://"):
+    if head and _needs_pr(cwd, brief, name) and not str(report.get("pr") or "").startswith("https://"):
         return (f"{status} needs your PR: this repo is on GitHub and no open PR was found for your branch. Open it and file the "
-                "report again, or file BLOCKED and say why.")
+                "report again, or file BLOCKED and say why. A worker whose work needs no PR is spawned with --no-pr.")
     return None
 
 
@@ -290,7 +293,7 @@ def _apply(event, name, gated) -> dict:
         blocks = 0
     elif kind == "Stop" and gated:
         why = refusal(event.get("last_assistant_message") or "", report, event.get("cwd"),
-                      typed_ok=typed and started_before_the_command(name))
+                      typed_ok=typed and started_before_the_command(name), name=name)
         if why and blocks < MAX_BLOCKS:
             decision = {"decision": "block", "reason": why}
             state, report, blocks, block_ts = "working", None, blocks + 1, time.time()

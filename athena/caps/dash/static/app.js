@@ -72,7 +72,7 @@ function selecting() {
 }
 
 function busy() {
-  return collapsing > 0 || pressing || selecting() || (document.activeElement?.matches("main .reply input") ?? false);
+  return collapsing > 0 || pressing || selecting() || (document.activeElement?.matches("main :is(.reply input, .acts .snooze-menu .pill)") ?? false);
 }
 
 // Where keyboard focus is in <main>, so a new page can put it back: the row or fold it is in, and its place among that
@@ -309,6 +309,25 @@ function closeReply(acts) {
   release();
 }
 
+// A row's Snooze opens its choices in place of its pills (the page's #snooze-menu: 1 hour, 3 hours, tomorrow or next Monday at
+// 09:00), as Reply… opens its field; one choice snoozes it, × or Escape puts the pills back.
+function openSnooze(acts) {
+  const menu = document.getElementById("snooze-menu");
+  if (!acts || !menu || acts.querySelector(".snooze-menu")) return;
+  acts.dataset.pills = acts.innerHTML;
+  acts.classList.add("replying");
+  acts.replaceChildren(menu.content.cloneNode(true));
+  acts.querySelector(".pill")?.focus();
+}
+function closeSnooze(acts) {
+  if (!acts?.querySelector(".snooze-menu")) return;
+  acts.innerHTML = acts.dataset.pills || "";
+  acts.classList.remove("replying");
+  delete acts.dataset.pills;
+  acts.querySelector("[data-menu]")?.focus();
+  release();
+}
+
 // athena's Rex sessions: Show brings one of athena's sessions to the front in Rex.
 async function showSession(pill) {
   const r = await fetch("/api/session", {
@@ -323,6 +342,8 @@ async function showSession(pill) {
 main.addEventListener("click", (e) => {
   const pill = e.target.closest(".pill");
   if (pill?.hasAttribute("data-show-session")) return showSession(pill);
+  if (pill?.hasAttribute("data-menu")) return openSnooze(pill.closest(".acts"));
+  if (pill?.hasAttribute("data-close")) return closeSnooze(pill.closest(".acts"));
   if (pill?.hasAttribute("data-do")) return itemCall(pill);
   const acts = pill?.closest(".acts");
   if (!acts || pill.matches("a")) return; // Open, Open PR: plain links
@@ -343,6 +364,9 @@ main.addEventListener("click", (e) => {
     answer(acts, { option: "auto-merge", head: pill.dataset.head }, "athena will mark it ready and turn on auto-merge");
   else if (pill.dataset.option === "go") answer(acts, { option: "go", head: pill.dataset.head }, "Merge go sent to athena");
   else if (pill.dataset.option === "undo-default") answer(acts, { option: "undo-default" }, "athena will take it back", true);
+  // A finished --no-pr worker's Done: athena merges its branch if need be and retires it, so its row goes.
+  else if (acts.dataset.item?.startsWith("w-") && pill.dataset.option === "retire")
+    answer(acts, { option: "retire" }, "Done: athena will retire it", true);
   else if (pill.matches(".rec")) answer(acts, { option: pill.dataset.option }, "Rec taken: athena has it");
   else answer(acts, { option: pill.dataset.option }, `“${label}” sent to athena`);
 });
@@ -366,6 +390,7 @@ main.addEventListener("submit", (e) => {
   if (acts.isConnected) closeReply(acts); // a worker's row stays
 });
 main.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.closest(".snooze-menu")) return closeSnooze(e.target.closest(".acts"));
   const acts = e.target.closest(".reply")?.closest(".acts");
   if (acts && e.key === "Escape") {
     closeReply(acts);

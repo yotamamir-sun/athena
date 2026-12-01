@@ -140,6 +140,8 @@ class Page:
     @staticmethod
     def foot(boot) -> str:
         return ('<div class="tip" aria-hidden="true" hidden></div>\n'
+                f'<template id="snooze-menu"><span class="snooze-menu" role="group" aria-label="Snooze until">{snooze_choices()}'
+                '<button type="button" class="pill dismiss" data-close aria-label="Keep it">×</button></span></template>\n'
                 '<div class="toast" role="status" aria-live="polite" hidden><span class="toast-text"></span>'
                 '<button type="button" class="undo">Undo</button></div>\n'
                 f'<script src="/static/app.js?v={e(boot)}"></script>\n</body>\n</html>')
@@ -402,8 +404,9 @@ class Page:
                        f'{self.pi("rotate-ccw")}Undo</button>')
         if a.done:
             out.append(f'<button type="button" class="pill" data-do="done">{self.pi("check")}Done</button>')
-        if a.snooze:
-            out.append(f'<button type="button" class="pill" data-do="snooze" data-tip="Until tomorrow 09:00">{self.pi("clock")}Snooze</button>')
+        if a.snooze:  # opens its choices in place (app.js, from the page's #snooze-menu), as Reply… opens its field
+            out.append(f'<button type="button" class="pill" data-do="snooze" data-menu aria-haspopup="true" data-tip="{e(SNOOZE_TIP)}">'
+                       f'{self.pi("clock")}Snooze</button>')
         if a.review_post:
             out.append(f'<button type="button" class="pill" data-option="review-post" aria-label="Review + post" data-tip="Request its '
                        f'reviewer team and post it in #open-prs">{self.pi("send")}Review + post</button>')
@@ -518,9 +521,7 @@ class Page:
         if fv.done:
             acts += f'<button type="button" class="pill" data-do="done">{self.pi("check")}Done</button>'
         if fv.snooze:
-            acts += ('<button type="button" class="pill" data-do="snooze" data-for="7200">Snooze 2 h</button>'
-                     '<button type="button" class="pill" data-do="snooze" data-for="tomorrow">Until tomorrow</button>'
-                     '<button type="button" class="pill" data-do="snooze" data-for="monday">Until Monday</button>')
+            acts += f'<span class="snooze-menu" role="group" aria-label="Snooze until">{self.pi("clock")}Snooze {snooze_choices()}</span>'
         if fv.wake:
             acts += '<button type="button" class="pill" data-do="wake">Bring it back now</button>'
         if fv.reopen:
@@ -549,6 +550,15 @@ GLYPHS = [("blocked", "blocked, a worker waits on you", False), ("fail", "CI fai
           ("exited", "exited", False), ("merged", "merged", False), ("retired", "retired", False)]
 
 SPRITE = (STATIC.parent / "sprite.svg").read_text().strip()
+# Snooze's choices, on a row (its menu) and in a full view: each its data-for, as app.js snoozeUntil reads it (seconds from now, or
+# 09:00 on that day), and its label. The times `athena item snooze --until` takes as 1h, 3h and a date's 09:00.
+SNOOZE_CHOICES = (("3600", "1 hour"), ("10800", "3 hours"), ("tomorrow", "Tomorrow 09:00"), ("monday", "Next Monday 09:00"))
+SNOOZE_TIP = "Snooze: 1 hour, 3 hours, tomorrow or next Monday"
+
+
+def snooze_choices() -> str:
+    return "".join(f'<button type="button" class="pill" data-do="snooze" data-for="{e(at)}">{e(label)}</button>'
+                   for at, label in SNOOZE_CHOICES)
 
 
 def nav(here="") -> str:

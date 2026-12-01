@@ -37,6 +37,9 @@ HOLDS = {"go", "post-open-prs"}  # one at a time: while one is queued, no other 
 NEED_UNSTATED = "not stated: athena never said what this needs from you. Ask it in HQ, or mark it Done if nothing is left"
 PR_NEED = {"unrequested": "Ready to send", "failing": "Checks failing", "approved": "Approved and green", "mergeable": "Ready to merge",
            "changes": "Changes requested", "awaiting": "Waiting on review"}
+# A finished --no-pr worker's row: Done queues this answer for its worker, and HQ retires it (`athena ask queue`).
+RETIRE = "retire"
+FINISHED_NEED = "a look at what it did, then Done: athena merges its branch if it is not merged yet, and retires it"
 DOCTOR_FIX = "Install its service to run it every minute: athena services install. To check once now: athena doctor --fix."
 
 
@@ -218,6 +221,7 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
     states = {}  # each live worker's state, as its row says it
     shown = set()
     retired = []
+    retiring = waiting([a for a in s.actions if a.option == RETIRE and a.item.startswith("w-")])
     for w in s.workers:
         hook = s.hooks.get(w.name) or Hook()
         it = Item(id="w-" + w.name, name=w.name, title=w.title, repo=w.repo.rstrip("/").rsplit("/", 1)[-1] if w.repo else "",
@@ -244,6 +248,13 @@ def build(s: Snapshot, now: float, linear_workspace: str = "") -> View:
             if state in ("", "unknown", "starting") and ww is not None and ww.state in ("blocked", "working", "idle", "done"):
                 state = ww.state
             states[w.name] = state
+            if w.no_pr and pr is None and not w.goal_pending and finished(state, hook):
+                if it.id in retiring and now - retiring[it.id] < STUCK_AFTER:
+                    continue  # Done is with athena, which retires it: gone from the page, as an answered item is
+                place_finished(v, it, hook)
+                if it.id in retiring:
+                    it.sent = STUCK_WHY
+                continue
             place_live(v, it, w, hook, state, pr)
         elif w.state == "retired":
             if now - w.updated > DONE_WINDOW:
@@ -375,7 +386,7 @@ def place_items(v: View, s: Snapshot, now: float):
     queued = waiting(s.actions)
     auto = {a.item: a for a in s.actions if a.auto and a.status == "queued"}
     rows = {}
-    for group in (v.needs_you, v.awaiting, v.in_progress, v.done):
+    for group in (v.needs_you, v.awaiting, v.ready, v.in_progress, v.done):
         for it in group:
             rows[it.id] = it
     merged = merged_prs(s)
@@ -679,6 +690,26 @@ def place_live(v: View, it: Item, w, hook: Hook, state: str, pr):
         if pr is not None and pr.checks == "failure":
             it.icon = "fail"
         v.in_progress.append(it)
+
+
+def finished(state: str, h: Hook) -> bool:
+    """Its last report is DONE or DONE_WITH_CONCERNS and it has not started on anything since, its Claude still there or not. The
+    gate giving way after it (idle-unreported) is not finished: that turn ended without a report it took."""
+    return state != "idle-unreported" and reported(state, h)
+
+
+def place_finished(v: View, it: Item, hook: Hook):
+    """A worker spawned with --no-pr that reported DONE: its work is complete without a PR by design, so it is Ready for you, never
+    Needs you. Done on its row queues RETIRE for its worker; HQ merges its branch if need be and retires it."""
+    r = hook.report or hook.last_report
+    it.icon, it.badge = "ready", True
+    it.label = "done with concerns, no PR" if r is not None and r.status == "DONE_WITH_CONCERNS" else "done, no PR"
+    it.detail = summary(hook)
+    if not it.detail and r is not None and r.concerns:
+        it.detail = one_line(r.concerns[0])
+    it.need = FINISHED_NEED
+    it.actions.options = [Option(id=RETIRE, label="Done", icon="check", do=RETIRE)]
+    v.ready.append(it)
 
 
 def reported(state: str, h: Hook) -> bool:
