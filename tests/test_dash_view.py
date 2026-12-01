@@ -1360,6 +1360,29 @@ class NeededFromYou(DashCase):
         got = queued(d)
         self.assertTrue(len(got) == 1 and got[0].item == "pr:acme/web#20" and got[0].text == "rebase it on main first", got)
 
+    def test_every_answer_and_refusal_is_logged_to_stderr(self):
+        """The item's carried Auto-merge queues pr:<key> at its head and says so on stderr; a refused one says why, never a reply's words."""
+        import contextlib
+        import io
+        d = self.dir()
+        write(d / state.ASKS, f'{{"next": 2, "items": [{self.ITEM}]}}')
+        write(d / state.WATCH, f'{{"ts": {FIXTURE_NOW}, "workers": {{}}, "prs": {{{self.PR}}}}}')
+        srv, base = self.start(d)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.post(srv, base, '{"item": "pr:acme/web#20", "option": "auto-merge", "head": "0000000000ab"}')
+            self.assertEqual(code, 409, out)
+            code, out = self.post(srv, base, '{"item": "pr:acme/web#20", "option": "auto-merge", "head": "8d1c2b3a4f5e"}')
+            self.assertEqual(code, 202, out)
+            code, out = self.post(srv, base, '{"item": "a1", "text": "a private reply"}')
+        log = err.getvalue()
+        self.assertIn("answer item=pr:acme/web#20 option=auto-merge head=0000000000ab: refused 409 the PR moved on: look again", log)
+        self.assertIn("answer item=pr:acme/web#20 option=auto-merge head=8d1c2b3a4f5e: queued seq 1", log)
+        self.assertIn("answer item=a1 text=15 chars:", log)
+        self.assertNotIn("a private reply", log)
+        got = queued(d)
+        self.assertTrue(got[0].item == "pr:acme/web#20" and got[0].option == "auto-merge", got)
+
     def test_clicking_it_queues_the_pr_rows_auto_merge_and_the_full_view_shows_both(self):
         d = self.dir()
         write(d / state.ASKS, f'{{"next": 2, "items": [{self.ITEM}]}}')

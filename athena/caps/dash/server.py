@@ -96,6 +96,22 @@ def _live_state_dir():
         return None
 
 
+def answer_line(req) -> str:
+    """A POST /api/action answer for the dash's stderr: what it names, never a reply's words."""
+    if not isinstance(req, dict):
+        return "(no answer read)"
+    parts = [f"item={req.get('item', '')!s}"]
+    for key in ("option", "head", "seq"):
+        if req.get(key):
+            parts.append(f"{key}={str(req[key])[:12]}")
+    for key in ("discuss", "rule", "undo"):
+        if req.get(key):
+            parts.append(key)
+    if isinstance(req.get("text"), str):
+        parts.append(f"text={len(req['text'])} chars")
+    return " ".join(parts)
+
+
 class Server:
     def __init__(self, state_dir, port: int, linear_workspace: str = "", clock=time.time, athena=None):
         """`athena`: read athena's own knowledge of workers and its Rex sessions too. On by default for the live state dir."""
@@ -833,10 +849,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._preview(path)  # its 405: the route only reads
         if path not in ("/api/action", "/api/item", "/api/session"):
             return self._not_found()
+        req = None
         try:
             req = self._check_post()
             if path == "/api/action":
                 seq = d.take_action(req)
+                print(f"answer {answer_line(req)}: queued seq {seq}", file=sys.stderr, flush=True)
                 d.refresh(True)
                 return self._json(202, {"seq": seq})
             if path == "/api/item":
@@ -847,6 +865,8 @@ class Handler(BaseHTTPRequestHandler):
         except HTTPError as exc:
             if exc.msg == "not an answer" and path == "/api/item":
                 exc.msg = "not an item action"
+            if path == "/api/action":
+                print(f"answer {answer_line(req)}: refused {exc.code} {exc.msg}", file=sys.stderr, flush=True)
             return self._json(exc.code, {"error": exc.msg})
         except OSError as exc:
             print(f"{path}: {exc}", file=sys.stderr, flush=True)

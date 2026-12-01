@@ -277,6 +277,9 @@ class DashClick(Case):
         self.assertIn("Not sent: ", script)
         self.assertIn("r.ok", script)
         self.assertIn(".catch", script)
+        answer = script[script.index("function answer("):script.index("async function postItem(")]
+        self.assertLess(answer.index(".then("), answer.index("say(text, true)"), "it says sent only once the server took it")
+        self.assertIn('say("Not sent: " + err.message, false, 15000)', answer, "a refusal's reason stays up to be read")
 
     def test_a_write_that_fails_answers_with_why_not_a_dropped_connection(self):
         import threading
