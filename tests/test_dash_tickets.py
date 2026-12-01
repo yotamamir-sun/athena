@@ -391,6 +391,12 @@ class Stages(Case):
         self.assertEqual(idx.tickets["ABC-205"].target, "pr:acme/web#50", "the open PR its stage comes from")
         s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="live", updated=NOW)])
         self.assertEqual(index(s)[1].tickets["PLT-1"].target, "w-w", "no item, no PR: its worker")
+        # A retired worker has no row to answer, on the main screen or here: its ticket offers no Reply or Discuss.
+        s = Snapshot(workers=[Worker(name="w", linear="PLT-1", state="retired", updated=NOW)])
+        _, idx = index(s)
+        self.assertEqual((idx.tickets["PLT-1"].target, idx.answers), ("", {}))
+        card = row_of(page.Page(NOW).tickets_main(idx), "t-plt-1")
+        self.assertTrue(card and "data-reply" not in card and "data-discuss" not in card, card)
 
 
 class Answers(Case):
@@ -456,6 +462,12 @@ class Answers(Case):
         entry = self.queue()[-1]
         self.assertEqual((entry["pr"], entry.get("discuss")), ("acme/web#41", True))
         self.assertNotIn("reply", entry)
+
+    def test_a_retired_workers_row_takes_no_answer_from_its_ticket(self):
+        (self.state / "needs-you.json").write_text('{"items": []}')
+        self.dash.refresh(True)
+        self.assertEqual(self.post({"item": "w-abc-207", "text": "x"})[0], 422, "ABC-207 answers for its PR, never its retired worker")
+        self.assertEqual(self.post({"item": "w-abc-202", "discuss": True})[0], 422)
 
     def test_a_ticket_answers_only_reply_and_discuss_and_only_for_its_target(self):
         self.assertEqual(self.post({"item": "pr:acme/api#78", "option": "go", "head": "0078abcdef12"})[0], 422)

@@ -149,7 +149,8 @@ class Server:
                 print(f"render failed, keeping the last good page: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                 return False
             with self._mu:
-                tickets_changed = without_times(tickets_html) != without_times(self.tickets_html)
+                tickets_changed = (without_times(tickets_html) != without_times(self.tickets_html) or
+                                   without_times(tickets_list) != without_times(self.tickets_list))  # a split shows on the list only
                 self.tickets, self.tickets_html, self.tickets_list = idx, tickets_html, tickets_list  # a push makes an open Tickets view fetch it again
                 if without_times(html) == without_times(self.main) and self.version and not tickets_changed:
                     self.view = v  # the same page, but answers are checked against the newest view

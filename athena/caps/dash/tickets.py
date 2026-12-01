@@ -373,15 +373,14 @@ def _approved_word(tk: Ticket) -> str:
 
 def target(tk: Ticket, asks) -> str:
     """The row a ticket's Reply and Discuss answer, as `athena ask queue` names it: its newest open item, else the PR its
-    stage comes from (or its newest PR), else its worker's row."""
+    stage comes from (or its newest PR), else its live worker's row; else none, and its card offers no answer."""
     if tk.items:
         return max(tk.items, key=lambda i: (asks[i].created if i in asks else 0, i))
     if tk.prs:
         open_ = sorted((p for p in tk.prs if p.stage()), key=lambda p: _ORDER[p.stage()])
         p = open_[0] if open_ else max(tk.prs, key=lambda p: pr_number_of(p.key))
         return PILL_ITEM + p.key
-    worker = tk.worker or (tk.workers[-1] if tk.workers else "")
-    return "w-" + worker if worker else ""
+    return "w-" + tk.worker if tk.worker else ""  # a live one's: a retired worker has no row to answer, as on the main screen
 
 
 def _state(tk: Ticket):
