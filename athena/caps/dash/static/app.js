@@ -72,7 +72,7 @@ function selecting() {
 }
 
 function busy() {
-  return collapsing > 0 || pressing || selecting() || (document.activeElement?.matches("main :is(.reply input, .snooze-menu .pill)") ?? false);
+  return collapsing > 0 || pressing || selecting() || (document.activeElement?.matches("main :is(.reply input, .acts .snooze-menu .pill)") ?? false);
 }
 
 // Where keyboard focus is in <main>, so a new page can put it back: the row or fold it is in, and its place among that

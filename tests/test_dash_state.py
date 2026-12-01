@@ -619,6 +619,8 @@ class DashItems(DashCase):
         self.assertIn("else t.setDate(t.getDate() + 1); // tomorrow", fn)
         for handler in ("function openSnooze(", "function closeSnooze(", 'getElementById("snooze-menu")', 'hasAttribute("data-menu")'):
             self.assertIn(handler, js, "a row's Snooze opens its choices in place")
+        self.assertIn('matches("main :is(.reply input, .acts .snooze-menu .pill)")', js,
+                      "only a row's open menu holds the page: a full view's choices refresh it at once")
 
     def _add_items(self, d, items):
         path = d / "needs-you.json"
