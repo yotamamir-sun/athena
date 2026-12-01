@@ -74,6 +74,42 @@ def grant(role, rule):
     except ValueError as exc:
         raise UserError(str(exc))
     store.write_text(_file(role), json.dumps(built(role), indent=1, sort_keys=True) + "\n")
+    return grant_live(role, rule)
+
+
+def _settings_of(role) -> list:
+    """The settings files sessions of `role` were started with: HQ's hq-rex.json, or each worker's settings/<w>.json."""
+    folder = store.path("settings")
+    if not folder.is_dir():
+        return []
+    if role == "hq":
+        return [p for p in [folder / "hq-rex.json"] if p.is_file()]
+    found = []
+    for path in sorted(folder.glob("*.json")):
+        if path.name == "hq-rex.json":
+            continue
+        env = store.read_dict(path).get("env")
+        if isinstance(env, dict) and env.get("ATHENA_WORKER"):
+            found.append(path)
+    return found
+
+
+def grant_live(role, rule) -> list:
+    """The rule added to every existing settings file of the role, so a session relaunched on its settings (`athena relaunch`) has it
+    too: a grant used to reach only sessions started after it. Returns the files it changed; one already holding the rule is left."""
+    changed = []
+    for path in _settings_of(role):
+        settings = store.read_dict(path)
+        if not settings:
+            continue
+        perms = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
+        allow = [r for r in perms.get("allow") or [] if isinstance(r, str)]
+        if rule in allow:
+            continue
+        settings["permissions"] = {**perms, "allow": allow + [rule]}
+        store.write_text(path, json.dumps(settings, indent=2) + "\n")
+        changed.append(path)
+    return changed
 
 
 def _configure(p):
@@ -86,8 +122,9 @@ def _run(args):
     if args.action == "grant":
         if not (args.role and args.rule):
             raise UserError("athena profiles grant <role> '<rule>'")
-        grant(args.role, args.rule)
-        print(f"{args.role} may now: {args.rule}. A session started from now on has it.")
+        changed = grant(args.role, args.rule)
+        live = f" {len(changed)} existing {args.role} settings file(s) have it too: `athena relaunch` picks it up." if changed else ""
+        print(f"{args.role} may now: {args.rule}. A session started from now on has it.{live}")
         return 0
     for role in ([args.role] if args.role else ROLES):
         if args.action == "diff":

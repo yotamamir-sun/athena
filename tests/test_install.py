@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 from harness import BIN, Case, ROOT
 
@@ -227,3 +228,24 @@ class Profiles(Case):
         profiles.grant("worker", "Bash(aws s3 ls:*)")
         config.reset()
         self.assertIn("Bash(aws s3 ls:*)", profiles.permissions("worker")["allow"])
+
+    def test_a_grant_reaches_the_settings_existing_sessions_of_its_role_relaunch_on(self):
+        from athena.caps import spawn
+        profiles.write_all()
+        w1, w2 = spawn.settings_for("w1", self.tmp / "b.md"), spawn.settings_for("w2", self.tmp / "b.md")
+        hq = caps.get("hq")
+        hq_settings = Path(hq.claude_args()[hq.claude_args().index("--settings") + 1])
+        rule = "Bash(python3 ~/.claude/skills/pr-ci/pr_ci.py:*)"
+        changed = profiles.grant("worker", rule)
+        self.assertEqual(sorted(changed), sorted([w1, w2]))
+        for path in (w1, w2):
+            settings = json.loads(path.read_text())
+            self.assertIn(rule, settings["permissions"]["allow"])
+            self.assertIn("Bash(git push:*)", settings["permissions"]["allow"], "what it had stays")
+            self.assertEqual(settings["env"]["ATHENA_WORKER"], path.stem, "and nothing else in it changes")
+        self.assertNotIn(rule, json.loads(hq_settings.read_text())["permissions"]["allow"], "a worker grant is not HQ's")
+        self.assertEqual(profiles.grant("worker", rule), [], "granted twice: nothing to change")
+        self.assertEqual(json.loads(w1.read_text())["permissions"]["allow"].count(rule), 1)
+        self.assertEqual(profiles.grant("hq", rule), [hq_settings])
+        self.assertIn(rule, json.loads(hq_settings.read_text())["permissions"]["allow"])
+        self.assertEqual(json.loads(w1.read_text())["permissions"]["allow"].count(rule), 1, "an HQ grant is not a worker's")
