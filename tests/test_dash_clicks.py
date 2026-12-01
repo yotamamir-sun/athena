@@ -88,6 +88,19 @@ class Clicks(Case):
         self.assertIn("/api/item: saved; the page left before the answer (BrokenPipeError)", log.getvalue())
         self.assertNotIn("could not be written", log.getvalue())
 
+    def test_snooze_and_done_say_so_only_once_the_dash_has_them(self):
+        """a164 was a Snooze: the page said "Snoozed" at the click, before the POST, and that faded in 5 s while a failure could
+        come 15 s later. Now it says Sending… until the dash answers, then Snoozed (or Done); a failure says why, or that it may
+        have been saved after all."""
+        item = APP_JS[APP_JS.index("function itemCall("):APP_JS.index('undo.addEventListener("click"')]
+        sending, posted = item.index('say("Sending…", false)'), item.index("postItem(body)")
+        done = item.index('say(said, what === "done" || what === "snooze")')
+        self.assertLess(sending, posted)
+        self.assertLess(posted, done, "Snoozed and Done only in the .then, once the dash has it")
+        self.assertLess(item.index(".then("), done)
+        self.assertIn('if (err.unsure) say("Not done? " + err.message, false, 15000);', item)
+        self.assertIn('else say("Not done: " + err.message, false, 15000);', item)
+
     def test_one_live_stream_for_every_tab(self):
         """The browser's six connections to the dash: each tab's own EventSource held one, so six tabs starved every POST and page
         load. One tab (the Web Lock's holder) keeps the only stream and passes its events to the others over a BroadcastChannel."""
@@ -108,7 +121,10 @@ class Clicks(Case):
         self.assertIn('say("Not sent: " + err.message, false, 15000)', answer)
         call = APP_JS[APP_JS.index("async function call("):APP_JS.index("const post = ")]
         self.assertIn("setTimeout(() => ctl.abort(), POST_WAIT)", call, "a POST the browser holds back is given up, and said so")
-        self.assertIn('"the dashboard did not answer"', call)
+        self.assertIn("the dashboard didn't answer; it may have been saved", call, "a timeout cannot tell: it says so")
+        self.assertIn("{ unsure: true }", call)
+        self.assertIn("throw new Error(out.error || `the dashboard answered ${r.status}`);", call, "a refusal's own reason, never 'not sent'")
+        self.assertIn('if (err.unsure) say("Not sent? " + err.message, false, 15000);', answer)
         self.assertIn('if (r.status === 403 && out.error === "reload the page" && !retried)', call)
         self.assertIn("await freshToken();\n    return call(url, body, true);", call, "a restarted dash's token, then once more")
         for route in ('const post = (body) => call("/api/action", body);', 'const postItem = (body) => call("/api/item", body);',

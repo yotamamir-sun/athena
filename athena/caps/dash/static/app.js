@@ -166,7 +166,9 @@ async function call(url, body, retried = false) {
       signal: ctl.signal,
     });
   } catch (err) {
-    throw new Error(err.name === "AbortError" ? "the dashboard did not answer" : "the dashboard is not running");
+    if (err.name !== "AbortError") throw new Error("the dashboard is not running");
+    // The POST may have reached the dash and been saved after all: the page cannot tell, so it says so.
+    throw Object.assign(new Error("the dashboard didn't answer; it may have been saved"), { unsure: true });
   } finally {
     clearTimeout(timer);
   }
@@ -175,7 +177,7 @@ async function call(url, body, retried = false) {
     await freshToken();
     return call(url, body, true);
   }
-  if (!r.ok) throw new Error(out.error || "not sent");
+  if (!r.ok) throw new Error(out.error || `the dashboard answered ${r.status}`);
   return out;
 }
 const post = (body) => call("/api/action", body);
@@ -248,7 +250,8 @@ function answer(acts, body, text, hides = acts.hasAttribute("data-hides")) {
     })
     .catch((err) => {
       answered.delete(item);
-      say("Not sent: " + err.message, false, 15000); // the reason stays up long enough to read
+      if (err.unsure) say("Not sent? " + err.message, false, 15000);
+      else say("Not sent: " + err.message, false, 15000); // the reason stays up long enough to read
       if (row) render(held ?? shown); // bring the row back
     });
 }
@@ -271,16 +274,18 @@ function itemCall(pill) {
   const row = !fullItem && (what === "done" || what === "snooze") ? pill.closest("li") : null;
   if (row) collapse(row);
   const said = { done: "Done", snooze: "Snoozed", reopen: "Reopened", wake: "Back now" }[what];
-  say(said, what === "done" || what === "snooze");
+  say("Sending…", false); // "Snoozed" only once the dash has it: a lost Snooze must never read as done (incident a164)
   last = null;
   postItem(body)
     .then(() => {
+      say(said, what === "done" || what === "snooze");
       last = { item, undoes: what === "done" ? "reopen" : "wake" };
       undo.disabled = false;
       if (fullItem) refresh();
     })
     .catch((err) => {
-      say("Not done: " + err.message, false, 15000);
+      if (err.unsure) say("Not done? " + err.message, false, 15000);
+      else say("Not done: " + err.message, false, 15000);
       if (row) render(held ?? shown);
     });
 }
