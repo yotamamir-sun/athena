@@ -34,6 +34,10 @@ def column_of(html: str, stage: str) -> str:
     return html[start:html.find("</section>", start)] if start >= 0 else ""
 
 
+def line_of(html: str, n: int) -> str:
+    return re.search(rf'<li class="pr-line">(?:(?!<li class="pr-line">).)*?web#{n}</a>.*?</li>', html, re.S)[0]
+
+
 APPROVED_GO = dict(review="APPROVED", checks="success",
                    move=Move(label="approved · your go to merge", kind="approved", needs=True, athena_merges=True))
 
@@ -82,6 +86,23 @@ class Columns(Case):
         self.assertEqual(self.col(**fixed), ("review", "in review · approved · auto-merge on"), "pushed, not requeued yet")
         self.assertEqual(self.col(**{**fixed, "checks": "success"})[0], "review", "green, still not queued")
         self.assertEqual(self.col(**{**fixed, "queued": True})[0], "queued", "only once the queue holds it")
+
+    def test_a_failing_or_conflicting_fix_head_stays_in_review(self):
+        """Round 4: dropped, then a fix pushed that fails its checks or conflicts. Not resolved, not back in the queue: In review,
+        saying it was dropped and what holds it now, never Stuck."""
+        def raw(head, **kw):
+            return {"number": 11860, "url": "https://github.com/acme/web/pull/11860", "title": "PLT-1: agents page", "state": "OPEN",
+                    "head": head, "review": "APPROVED", "auto_merge": True, "checks": "success", "queued": False, **kw}
+
+        with mock.patch.object(prs, "queue_text", return_value=("Left the merge queue: a required check failed", True)):
+            self.assertTrue(prs.with_queue(raw("a" * 40, queue={"state": "PENDING", "at": "t1"}), "acme/web")["dropped"])
+        for kw, why in (({"checks": "failure"}, "checks failing"), ({"mergeable": "CONFLICTING"}, "conflicts")):
+            p = prs.with_queue(raw("b" * 40, **kw), "acme/web")  # the fix's head: no queue status yet
+            idx = board(state.parse_pr(p))
+            self.assertEqual((idx.tickets["PLT-1"].stage, idx.tickets["PLT-1"].state),
+                             ("review", f"back in review: dropped from the merge queue · {why}"), why)
+            self.assertIn(f'<span class="queue-state stuck">dropped from the merge queue · {why}</span>',
+                          column_of(page.Page(NOW).tickets_main(idx), "review"))
 
     def test_platform_11860_dropped_on_a_flaky_check(self):
         """PLT-7802's platform#11860: approved, auto-merge on, dropped by the queue on a flaky check. In review, never In merge
@@ -163,6 +184,9 @@ class Badge(Case):
         self.assertIn('<span class="automerge on">auto-merge on</span>', line(1))
         self.assertIn('<span class="automerge off">auto-merge off</span>', line(2), "a draft too")
         self.assertNotIn("auto-merge", line(3), "a merged PR has nothing left to merge")
+        idx = board(open_pr(4, requested=["alex"], created=NOW),
+                    PR(number=5, url="https://github.com/acme/web/pull/5", title="PLT-1: old", state="MERGED", dropped=True))
+        self.assertNotIn("dropped", line_of(page.Page(NOW).tickets_main(idx), 5), "'dropped' only on an open PR's line")
 
     def test_read_from_watch_json(self):
         d = self.tmp / "s"
@@ -193,6 +217,27 @@ class QueueWord(Case):
         self.assertEqual(self.word("", state="FAILURE"), (False, True, 0), "a failed queue status: kicked out, with no call")
         self.assertEqual(self.word("", state="SUCCESS"), (False, None, 0))
         self.assertEqual(prs.reduce_checks([{"name": "ci", "conclusion": "STARTUP_FAILURE"}]), "failure", "checks keep every failure")
+
+    def test_a_drop_holds_for_the_pr_until_it_is_queued_again(self):
+        """A drop is read per head, but holds per PR (round 4): a fix pushed to a new head has no queue status yet, and stays dropped
+        until the queue holds the PR again, or it is merged or closed."""
+        def read(head, text=None, **kw):
+            p = {"number": 11860, "state": "OPEN", "head": head, "queued": False, **kw}
+            if text is not None:
+                p["queue"] = {"state": "PENDING", "at": head}
+            with mock.patch.object(prs, "queue_text", return_value=(text or "", True)):
+                p = prs.with_queue(p, "sun-security/platform")
+            return bool(p.get("queued")), bool(p.get("dropped"))
+
+        self.assertEqual(read("a", "Left the merge queue: a required check failed"), (False, True))
+        self.assertEqual(read("b"), (False, True), "the fix's new head, no queue status yet")
+        self.assertEqual(read("b", "Waiting for checks"), (False, True), "a status that says nothing of the queue")
+        self.assertEqual(read("c", "Position 1 of 2 in the merge queue"), (True, False), "queued again")
+        self.assertEqual(read("d"), (False, False), "and the drop is forgotten")
+        self.assertEqual(read("e", "Not in the merge queue: conflicts"), (False, True))
+        self.assertEqual(read("e", state="MERGED"), (False, False), "merged: nothing to hold")
+        self.assertEqual(read("f"), (False, False))
+        self.assertEqual(store.read_dict(store.path("run", "queue-dropped.json")), {})
 
 
 class StuckWake(Case):

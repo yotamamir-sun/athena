@@ -326,7 +326,7 @@ def build(s: Snapshot, v: View, now: float, linear_workspace: str = "") -> Index
                           review={"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested"}.get(p.review, ""),
                           waits_on=waits.get(k, ""), branch=p.branch, label=labels.get(k, p.move.label if p.move else ""),
                           approved=approved(p), auto_merge=p.auto_merge, queued=p.queued, stuck=stuck_why(p),
-                          dropped=p.dropped and not p.queued,
+                          dropped=p.dropped and not p.queued and p.state == "OPEN",  # 'dropped' only on an open PR's line
                           created=p.created, number=p.number)
             if tp.state == "open":
                 tp.split = status_split(p, k, v.posted)

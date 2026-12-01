@@ -133,8 +133,41 @@ def queue_text(slug, head, at) -> tuple:
 def with_queue(p: dict, slug) -> dict:
     """p, queued when a bot merge queue holds it: its `merge-queue` status is pending and its text says "Position n of m in the merge
     queue". Run where the PR is fetched, never on a render; anything else (left, not in the queue, unknown) is not queued. `dropped`:
-    the queue's own text says it left or is not in the queue ("Left the merge queue", "Not in the merge queue: <why>"), read in the
-    same call, or its `merge-queue` status failed outright (no call): kicked out, for whatever reason."""
+    the queue kicked it out, for whatever reason, and it has not been queued again since (queue_head, then remember_drop)."""
+    return remember_drop(queue_head(p, slug), slug)
+
+
+def _dropped_file():
+    return store.path("run", "queue-dropped.json")
+
+
+def remember_drop(p: dict, slug) -> dict:
+    """p, still `dropped` on a later head: a drop is known per head (that head's queue status), but the human's rule holds per PR,
+    "back to in review until it's resolved and put back in the queue". A fix pushed to a new head has no queue status yet, and may
+    fail its checks or conflict: it stays dropped. Kept per PR in run/queue-dropped.json, from the first drop until the queue holds
+    it again or it is merged or closed."""
+    if not slug or not p.get("number"):
+        return p
+    key = f"{slug}#{p['number']}".lower()
+    known = store.read_dict(_dropped_file())
+    if p.get("queued") or p.get("state") in ("MERGED", "CLOSED"):
+        if key in known:
+            known.pop(key)
+            store.write_json(_dropped_file(), known)
+        return p
+    if p.get("dropped"):
+        if key not in known:
+            known[key] = {"head": p.get("head") or "", "at": time.time()}
+            store.write_json(_dropped_file(), known)
+    elif key in known:
+        p["dropped"] = True
+    return p
+
+
+def queue_head(p: dict, slug) -> dict:
+    """p, queued or dropped by its head's own `merge-queue` status: the queue's text says "Position n of m", or that it left or is
+    not in the queue ("Left the merge queue", "Not in the merge queue: <why>"), read in the same call; or the status failed outright
+    (no call)."""
     check = p.get("queue") if isinstance(p.get("queue"), dict) else None
     if p.get("queued") or not check or not slug or not p.get("head"):
         return p
