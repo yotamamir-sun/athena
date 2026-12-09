@@ -556,9 +556,15 @@ when that can't be reached, and then only while HQ is idle with an empty input b
 2. `build_handoff` writes `handoff.md` from athena's state: the fleet, PRs, every open item by name (never cut), the
    threads, the notes tail and the standing orders' path, at most 150 lines.
 3. The rest runs detached (`logs/hq-restart.log`), since HQ asked from its own Bash tool. It waits up to two minutes for
-   HQ to be idle with an empty input box, else skips; `/exit`s HQ's Claude; starts a fresh one in the same session,
-   with no `--resume`; and sends it a prompt, to its new inbox (typed only when that can't be reached), telling it to
-   read `handoff.md` and run the session start.
+   HQ to be idle with an empty input box, else skips; `/exit`s HQ's Claude; starts a fresh one with no `--resume`; and
+   sends it a prompt, to its new inbox (typed only when that can't be reached), telling it to read `handoff.md` and run
+   the session start. The fresh Claude starts in the same block, under the old conversation, which stays there to
+   scroll back to. HQ's block runs a relay (`run/<hq>.relay.sh`): it runs the launcher as a child, and runs it again
+   when the rotation armed it (`run/<hq>.relaunch`) before the `/exit`. Rex can't start a program in a block whose
+   program has ended, so an HQ started before the relay, or a block that is gone, gets a new window in HQ's session, as
+   before, and that window's relay serves the next rotation. With nothing armed, the relay ends with its Claude. The arm
+   names its rotation's pid and time: the relay takes it only while it is under 30 s old, or its rotation still runs (under
+   10 minutes), and deletes it otherwise, so a killed rotation never brings an unprompted HQ back on the human's own `/exit`.
 4. The old conversation stays resumable, recorded in `hq.json` as `previous_session`, and `threads.md` moves to
    `threads.prev.md`.
 

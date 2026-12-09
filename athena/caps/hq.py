@@ -13,6 +13,7 @@ Computed by `state`, never stored. `unrecorded` and `lost` are a lost hq.json, w
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -41,6 +42,7 @@ ROTATE_ASK = ("athena doctor: your context is {ctx}. Write your in-flight thread
 ROTATE_ASK_EVERY = 2 * 3600
 SENDER = "athena-cli"  # the name HQ shows on its routine and rotation prompts; doctor's ask is DOCTOR's
 DOCTOR = "athena-doctor"
+HQ_ENV = {"ATHENA_ROLE": "hq"}
 SETTLE = 10.0  # seconds a fresh HQ, ready on screen, gets for its SessionStart hook to write its inbox down
 STATES = {"absent": "no HQ on this backend yet", "running": "running",
           "unrecorded": "HQ's Claude runs but its record is lost; no second one will be started",
@@ -143,17 +145,27 @@ def _label(backend, place):
         pass
 
 
-def _launch(record, args, cwd) -> dict:
+def _trust(cwd):
+    """Marks `cwd` trusted for Claude before it starts there. Why it was not written, or None."""
+    module = caps.get("trust")
+    if not module:
+        return None
+    try:
+        return module.ensure(cwd).get("why")
+    except module.TrustError as exc:
+        raise UserError(f"could not mark {cwd} trusted: {exc}")
+
+
+def _launch(record, args, cwd, inline=False, held=None) -> dict:
+    """HQ's Claude in a new window, run by a relay so that a rotation can come back in that block. `inline`: its relay already
+    started it again in the block on record, which stays, and the conversation above it with it."""
     sandbox.require(UserError)
     ctx = caps.CTX
-    module = caps.get("trust")
-    held = None
-    if module:
-        try:
-            held = module.ensure(cwd).get("why")
-        except module.TrustError as exc:
-            raise UserError(f"could not mark {cwd} trusted: {exc}")
-    place = agents.restart(ctx.backend, record, name(), cwd, args, {"ATHENA_ROLE": "hq"}, label=name())
+    if inline:
+        place = agents.place_of(record)
+    else:
+        held = _trust(cwd)
+        place = agents.restart(ctx.backend, record, name(), cwd, args, HQ_ENV, label=name(), relay=True)
     _label(ctx.backend, place)
     try:
         ctx.backend.to_front(place.space)
@@ -261,22 +273,32 @@ def _wait_quiet(backend, record, wait) -> bool:
 def _cycle(record, args, prompt, why, forget=False, unattended=False) -> dict:
     """Exit HQ when it is quiet, start it again with `args`, then prompt it, to its new inbox (typed only when that can't be reached). A busy or typed-in HQ is left alone. As the old athena's: a
     rotation HQ asked for answers Claude's background-work dialog with "Exit and stop tasks"; an `unattended` one never stops HQ's
-    background work, and skips instead."""
+    background work, and skips instead.
+    It comes back in the same block when that block's relay still runs: armed before /exit, the relay starts it as the old one
+    exits, so the old conversation stays above it to scroll back to. Otherwise, in a new window that replaces the old block."""
     sandbox.require(UserError)
     ctx = caps.CTX
     target = _record_for_agents(record)
     if not _wait_quiet(ctx.backend, target, TYPING_WAIT):
         raise UserError(f"{why} skipped: HQ is busy or someone is typing in its box")
     with store.locked("locks/hq.lock"):
+        cwd = record.get("cwd") or str(config.path("projects_dir"))
+        inline = agents.relaunchable(ctx.backend, target)
+        held = _trust(cwd) if inline else None
+        started = store.read_dict(store.path("hq-start.json")).get("session_id")
+        previous = _hold_term() if inline else None
         try:
-            gone = agents.graceful_exit(ctx.backend, target, grace=15, stop_tasks=not unattended)
-        except agents.BackgroundWork as exc:
-            raise UserError(f"{why} skipped: {exc}")
-        if not gone:
-            raise UserError(f"{why} failed: HQ's Claude did not exit")
-        if forget:
-            store.path("hq-start.json").unlink(missing_ok=True)
-        updated = _launch(record, args, record.get("cwd") or str(config.path("projects_dir")))
+            if inline:
+                agents.arm(name(), cwd, args, HQ_ENV)
+            _exit_for(ctx.backend, target, why, unattended, armed=inline)
+            if forget:
+                _forget_start(started)
+            if inline:
+                inline = _taken(agents.relaunched, name())
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
+        updated = _launch(record, args, cwd, inline=inline, held=held)
     target = _record_for_agents(updated)
     try:
         agents.wait(ctx.backend, target, agents.READY, timeout=120)
@@ -286,6 +308,51 @@ def _cycle(record, args, prompt, why, forget=False, unattended=False) -> dict:
     finally:
         agents.close_replaced(ctx.backend, record, agents.place_of(updated))
     return updated
+
+
+def _terminated(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def _hold_term():
+    """While a rotation holds an arm, SIGTERM ends it through its own handlers, which withdraw the arm. The handler it replaced, or None
+    off the main thread, where none can be set."""
+    try:
+        return signal.signal(signal.SIGTERM, _terminated)
+    except ValueError:
+        return None
+
+
+def _taken(step, *args):
+    """`step` with HQ's arm out: what it returns, or True when it raised once the relay had already taken the arm, so the next HQ is
+    starting in its block and is recorded and prompted all the same. Raised on, with the arm withdrawn, otherwise."""
+    try:
+        return step(*args)
+    except BaseException:
+        if agents.disarm(name()):
+            raise
+        return True
+
+
+def _exit_for(backend, target, why, unattended, armed):
+    """/exit for a cycle, or UserError. With an arm out it ends with the arm withdrawn, or taken by the relay: taken means the old
+    Claude did exit, whatever was raised or returned meanwhile."""
+    def exits():
+        try:
+            return agents.graceful_exit(backend, target, grace=15, stop_tasks=not unattended)
+        except agents.BackgroundWork as exc:
+            raise UserError(f"{why} skipped: {exc}")
+    gone = _taken(exits) if armed else exits()
+    if not gone and (not armed or agents.disarm(name())):  # not withdrawn: the relay took it, so it did exit after all
+        raise UserError(f"{why} failed: HQ's Claude did not exit")
+
+
+def _forget_start(seen):
+    """hq-start.json, while it still names the conversation `seen` before the exit: a Claude relaunched in its block may already have
+    written its own, which stays."""
+    path = store.path("hq-start.json")
+    if store.read_dict(path).get("session_id") == seen:
+        path.unlink(missing_ok=True)
 
 
 def transcript(session) -> Path:

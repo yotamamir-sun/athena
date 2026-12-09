@@ -261,7 +261,7 @@ class Delivery(Case):
         box = self.stand_in(HQ_PID + 1)
         record = hq.load()
 
-        def relaunched(old, args, cwd):  # the new Claude's SessionStart writes its own inbox and pid
+        def relaunched(old, args, cwd, **_):  # the new Claude's SessionStart writes its own inbox and pid
             agents.pid_file(config.hq_name()).write_text(f"{HQ_PID + 1}\n")
             self.record_inbox(box.path, pid=HQ_PID + 1)
             return {**old, "session": None}

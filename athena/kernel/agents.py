@@ -189,15 +189,109 @@ def forget_repo_session(space):
     store.write_json(_repo_sessions(), {k: v for k, v in known.items() if v != space})
 
 
-def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude") -> Place:
+def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude", relay=False) -> Place:
     """In a new window of the same space when it still exists, else in a new space. Its window and block carry its name.
-    The old block stays open: the caller records the new place, then closes it with close_replaced."""
+    The old block stays open: the caller records the new place, then closes it with close_replaced. With `relay`, the block runs
+    `relay_script`, so a later relaunch can stay in it."""
     pid_file(name).unlink(missing_ok=True)
     run = ["/bin/sh", str(launcher(name, cwd, argv, env, agent))]
+    if relay:
+        _armed(name).unlink(missing_ok=True)  # a new relay never runs an arm left from before it
+        run = ["/bin/sh", str(relay_script(name))]
     known = {s["id"] for s in backend.spaces()}
     if record.get("space") in known:
         return backend.new_window(record["space"], cwd, run, window_label=name, block_label=name, focus=True)
     return backend.create(label or name, cwd, run, block_label=name, window_label=name)
+
+
+ARM_FRESH = 30  # seconds an arm is taken whoever wrote it: the /exit it was written for has just landed
+ARM_STALE = 600  # seconds after which an arm is never taken, its rotation alive or not (a reused pid)
+
+
+def relay_script(name) -> Path:
+    """A block's program that outlives its Claude: `name`'s launcher as a child, run again while an arm is there to take, else
+    done with its Claude's exit code. Rex can't start a program in a block whose program ended, so this is what lets a relaunch
+    keep the block, and the scrollback above it. `rm` and `disarm` both unlink the arm: only one of them ever takes it. An arm is
+    taken only while it is fresh (ARM_FRESH), or its rotation (the pid in it) still runs and it is not stale (ARM_STALE): one a
+    killed rotation left is deleted, so a human's own /exit later ends HQ, and never brings back one nobody prompts."""
+    path = _run_dir() / f"{name}.relay.sh"
+    q = lambda p: shlex.quote(str(p))  # noqa: E731
+    armed = q(_armed(name))
+    text = (f"#!/bin/sh\necho $$ > {q(_relay_pid(name))}\nwhile :; do\n\t/bin/sh {q(_run_dir() / f'{name}.sh')}\n\tcode=$?\n"
+            f"\towner=0; at=0\n\t[ -f {armed} ] && read owner at < {armed}\n"
+            # digits only, leading zeros dropped (the shell reads 08 as bad octal), then at most 10; anything else is no arm
+            f"\tcase \"$owner$at\" in *[!0-9]*|'') owner=0; at=0 ;; esac\n"
+            f"\towner=${{owner#\"${{owner%%[!0]*}}\"}}; owner=${{owner:-0}}; at=${{at#\"${{at%%[!0]*}}\"}}; at=${{at:-0}}\n"
+            f"\tcase \"$owner\" in ???????????*) owner=0 ;; esac\n\tcase \"$at\" in ???????????*) at=0 ;; esac\n"
+            f"\tage=$(( $(date +%s) - at ))\n"  # an arm from the future (a clock stepped back) is stale, never fresh
+            f"\tif [ $age -ge 0 ] && {{ [ $age -lt {ARM_FRESH} ] || {{ [ $age -lt {ARM_STALE} ] && [ $owner -gt 1 ] && "
+            f"kill -0 $owner 2>/dev/null; }}; }}; then\n"
+            f"\t\trm {armed} 2>/dev/null || exit $code\n"
+            f"\telse\n\t\trm -f {armed}\n\t\texit $code\n\tfi\ndone\n")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    path.chmod(0o700)
+    return path
+
+
+def _relay_pid(name) -> Path:
+    return store.path("run", f"{name}.relay.pid")
+
+
+def _armed(name) -> Path:
+    return store.path("run", f"{name}.relaunch")
+
+
+def relaunchable(backend, record) -> bool:
+    """Whether `record`'s Claude can be relaunched in its own block: the block is there and runs `relay_script`, which is still
+    alive. A Claude started before the relay, or a relay that ended, can't be: its block has no program left to start another."""
+    name = record.get("name")
+    if not record.get("block"):
+        return False
+    try:
+        if not backend.has_block(place_of(record)):
+            return False
+    except BackendError:
+        return False
+    return _relay_alive(name)
+
+
+def arm(name, cwd, argv, env=None, agent="claude"):
+    """Before its Claude exits: the launch its relay runs next, in the same block, once that Claude is gone. The arm names this
+    process and when, so a relay never takes one whose rotation died long ago (relay_script)."""
+    launcher(name, cwd, argv, env, agent)
+    store.write_text(_armed(name), f"{os.getpid()} {int(time.time())}\n")
+
+
+def disarm(name) -> bool:
+    """True when the arm was still there and is now withdrawn; False when the relay took it first, and is relaunching."""
+    try:
+        _armed(name).unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def relaunched(name, timeout=10.0) -> bool:
+    """After an armed Claude exited: True once its relay took the arm, and the next Claude is starting in its block. False, with the
+    arm withdrawn, when the relay ended or did not take it in time: the caller starts it elsewhere, and only one of them ever does."""
+    deadline = time.monotonic() + timeout
+    while _armed(name).exists():
+        if time.monotonic() >= deadline or not _relay_alive(name):
+            return not disarm(name)
+        time.sleep(0.1)
+    return True
+
+
+def _relay_alive(name) -> bool:
+    """Its relay's pid on record still runs that relay: a reused pid doesn't."""
+    try:
+        pid = int(_relay_pid(name).read_text().strip())
+    except (OSError, ValueError):
+        return False
+    script = str(_run_dir() / f"{name}.relay.sh")
+    return pid > 1 and any(script in line for line in _ps_lines("-o", "command=", "-p", str(pid)))
 
 
 def close_replaced(backend, record, place):
@@ -483,7 +577,7 @@ def graceful_exit(backend, record, grace=8.0, stop_tasks=True) -> bool:
         return _pi_quit(name, grace)
     if typing(backend, record):
         return False
-    place = place_of(record)
+    place, pid = place_of(record), read_pid(name)
     try:
         backend.type(place, "/exit")
         time.sleep(0.2)
@@ -491,7 +585,7 @@ def graceful_exit(backend, record, grace=8.0, stop_tasks=True) -> bool:
     except BackendError:
         return False
     deadline, presses = time.monotonic() + grace, 0
-    while stat_of(name):
+    while stat_of(name) and read_pid(name) == pid:  # a pid of its own on record: a relay's next Claude, and this one is gone
         if time.monotonic() >= deadline:
             return False
         seen = None

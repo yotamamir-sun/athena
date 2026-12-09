@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.3
+
+- **Workers are named for what their ticket is.** HQ names a new worker with one to three lowercase words from its
+  ticket's title (`context-engine`, `toolbar-icons`), not its Linear id: unique among live workers, never starting with
+  `rex-`. The Linear id stays in `--linear`, the brief's heading and the PR title. Nothing reads a ticket from a worker's
+  name any more: the dashboard no longer shows a worker's name, uppercased, as a row's ticket, and a window's label keeps
+  a title word that matches the name.
+- **A rotated HQ comes back in its own block.** `athena hq rotate` starts the fresh HQ in the block the old one ran in,
+  so the old conversation stays above it to scroll back to. HQ's block runs a relay (`run/<hq>.relay.sh`) that starts
+  HQ again only when a rotation armed it; with nothing armed it ends with its Claude, so a `/exit` by hand ends HQ as
+  before. When the relay or the block is gone, rotation opens a new window in HQ's session, as before. The first
+  rotation after installing 1.0.3 still opens a new window, since the HQ already running was started without a relay
+  (so does the first after a Rex restart revives HQ); the rotation after it stays in the block. See `ARCHITECTURE.md`.
+
 ## 1.0.2
 
 - **A hung gh or Slack call no longer stalls the watch.** Each call is bounded on the wall clock (gh 30 s, a Slack call 30 s,
