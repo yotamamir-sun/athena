@@ -19,6 +19,7 @@ from athena.cli import UserError
 from athena.kernel import agents, config, store
 
 BROWSE_LABEL = "hq-history"
+WINDOW_ENV = "ATHENA_HQ_BROWSE_WINDOW"  # set in the window beside HQ: its browser records its pid and closes the window on quit
 WINDOW_LABEL = "hq history"
 LIST_WIDTH = 46
 REFRESH = 30  # seconds idle before the list is read again: a rotation adds a conversation, and the running one grows
@@ -229,24 +230,57 @@ def ask(screen, b, prompt) -> str:
                 typed += key
 
 
+def _pid_file(root=None):
+    return core._root(root) / "run" / "hq-browse.pid"
+
+
+def running(root=None) -> bool:
+    """Whether the browser its window was opened for still runs: a block stays after its program exits."""
+    try:
+        pid = int(_pid_file(root).read_text().strip())
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def browse(root=None):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise UserError("hq browse needs a terminal: `athena hq browse --window` opens one beside HQ, `athena hq history` prints")
+    own_window = os.environ.get(WINDOW_ENV) == "1"
+    if own_window:
+        store.write_text(_pid_file(root), f"{os.getpid()}\n")
     b = Browser(root)
-    with Screen() as screen:
-        while True:
-            draw(screen, b)
-            keys = screen.keys(REFRESH)
-            if not keys:
-                b.reload()
-                continue
-            cols, rows = screen.size()
-            right, page = max(10, cols - min(LIST_WIDTH, max(24, cols // 4)) - 3), max(1, rows - 4)
-            for key in keys:
-                if key in ("q", "esc"):
+    try:
+        with Screen() as screen:
+            while True:
+                draw(screen, b)
+                keys = screen.keys(REFRESH)
+                if not keys:
+                    b.reload()
+                    continue
+                cols, rows = screen.size()
+                right, page = max(10, cols - min(LIST_WIDTH, max(24, cols // 4)) - 3), max(1, rows - 4)
+                if any(key in ("q", "esc") for key in keys):
                     return
-                if handle(b, key, right, page, screen) == "quit":
-                    return
+                for key in keys:
+                    handle(b, key, right, page, screen)
+    finally:
+        if own_window:
+            _close_own_window(root)
+
+
+def _close_own_window(root=None):
+    """Quitting the window beside HQ closes it, so no dead block is left in HQ's session; HQ's next start or rotation opens it
+    again. Never raises: the browser has ended either way."""
+    from athena.kernel import caps
+    _pid_file(root).unlink(missing_ok=True)
+    mine = store.read_dict(core._root(root) / "run" / "hq-browse.json")
+    if mine.get("block") and mine.get("block") == os.environ.get("REX_BLOCK"):
+        try:
+            caps.CTX.backend.close_block(agents.place_of(mine))
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def handle(b, key, width, page, screen=None):
@@ -314,13 +348,16 @@ def open_window(root=None, focus=True):
     if mine.get("block") and space and space == mine.get("space"):
         try:
             if backend.has_block(agents.place_of(mine)):
-                place, outcome = agents.place_of(mine), "kept"
+                if running(root):
+                    place, outcome = agents.place_of(mine), "kept"
+                else:
+                    backend.close_block(agents.place_of(mine))  # its browser exited and left the block: a new one replaces it
         except BackendError:
             pass
     if place is None:
         if not space:
             raise UserError("no HQ session to open HQ history beside: `athena hq` opens HQ")
-        argv = ["/usr/bin/env", f"ATHENA_STATE_DIR={base}", _athena(), "hq", "browse"]
+        argv = ["/usr/bin/env", f"ATHENA_STATE_DIR={base}", f"{WINDOW_ENV}=1", _athena(), "hq", "browse"]
         place = backend.new_window(space, record.get("cwd") or str(base), argv, window_label=WINDOW_LABEL, block_label=BROWSE_LABEL,
                                    focus=focus)
         store.write_json(base / "run" / "hq-browse.json", {"space": place.space, "window": place.window, "block": place.block})

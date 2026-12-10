@@ -336,9 +336,26 @@ class Browse(Case):
         with mock.patch.object(type(backend), "focus") as focus:
             first = hq_history.open_window()
             self.assertEqual((first["outcome"], first["space"]), ("opened", place.space))
+            self.browser_runs()
             again = hq_history.open_window()
         self.assertEqual((again["outcome"], again["block"]), ("focused", first["block"]))
         focus.assert_called_once()
+
+    def browser_runs(self):
+        """As the browser in the window does when it starts."""
+        store.write_text(store.path("run", "hq-browse.pid"), f"{os.getpid()}\n")
+
+    def test_a_window_whose_browser_exited_is_replaced(self):
+        from athena.backends import fake
+        from athena.kernel import caps
+        backend = caps.CTX.backend
+        place = backend.create("athena", str(self.tmp), ["/bin/sh", "x"], block_label="athena", window_label="athena")
+        hq._save({**hq.load(), "space": place.space, "window": place.window, "block": place.block})
+        first = hq_history.open_window(focus=False)
+        self.assertIn(f"{terminal.WINDOW_ENV}=1", " ".join(fake._load()["spaces"][place.space]["blocks"][first["block"]]["argv"]))
+        again = hq_history.open_window(focus=False)  # no browser recorded its pid: the block it left is dead
+        self.assertEqual(again["outcome"], "opened")
+        self.assertNotIn(first["block"], fake._load()["spaces"][place.space]["blocks"])
 
     def test_a_rotation_keeps_the_window_right_after_hqs_and_never_brings_it_forward(self):
         from athena.backends import fake
@@ -349,6 +366,7 @@ class Browse(Case):
         hq._save({**hq.load(), "space": place.space, "window": place.window, "block": place.block})
         with mock.patch.object(hq, "_cycle", return_value=hq.load()), mock.patch.object(type(backend), "focus") as focus:
             hq.rotate("threads")
+            self.browser_runs()
             hq.rotate("threads")
         windows = list(fake._load()["spaces"][place.space]["windows"])
         kept = store.read_dict(store.path("run", "hq-browse.json"))
