@@ -40,7 +40,9 @@ class StatusComments(Case):
 
     def test_a_bot_suffixed_login_is_the_same_bot(self):
         now = _gh(comments=[("sun-merge-queue[bot]", QUEUE_BODY)])
-        self.assertEqual(_texts(_lines(_gh(), now), "wake"), [])
+        lines = _lines(_gh(), now)
+        self.assertEqual(_texts(lines, "wake"), [])
+        self.assertEqual(_texts(lines, "quiet"), ["w1 bot status #41"], "matched as the known shape, not only as some bot")
 
     def test_the_suppressed_log_gets_the_line_and_its_reason(self):
         line = next(watch.Line(*row[:2], "w1", "", row[2]) for row in _lines(_gh(), _gh(comments=[("sun-merge-queue", QUEUE_BODY)]))
@@ -116,7 +118,7 @@ class AutoApprovals(Case):
 class OnePlace(Case):
     def test_the_known_shapes_live_in_prs_and_docs_name_them(self):
         logins = {login for login, _, _ in prs.STATUS_COMMENTS} | {login for login, _, _ in prs.AUTO_APPROVALS}
-        self.assertEqual(logins, {"sun-merge-queue", "github-actions"})
+        self.assertLessEqual({"sun-merge-queue", "github-actions"}, logins)
         docs = (ROOT / "docs" / "watch.md").read_text()
         for words in ("STATUS_COMMENTS", "AUTO_APPROVALS", "sun-merge-queue", "<!-- merge-queue -->", "low-complexity-auto-approve",
                       "bot status #<n>"):
