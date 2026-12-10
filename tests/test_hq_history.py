@@ -9,6 +9,7 @@ from harness import Case, store
 from test_dash_server import DashCase, get
 
 from athena.caps import hq, hq_history
+from athena.caps.hq_history import render, terminal
 from athena.cli import UserError
 from athena.kernel import agents, config
 
@@ -62,12 +63,36 @@ class Turns(Case):
         said = hq_history.turns(path)
         self.assertEqual([(t["who"], t.get("from"), t["text"]) for t in said], [
             ("you", None, "How is the dedup going?"),
-            ("hq", None, "Checking the dedup.\n\nThe dedup is merged."),
+            ("hq", None, "Checking the dedup."),
+            ("tool", None, "Bash(ls)"),
+            ("hq", None, "The dedup is merged."),
             ("from", "athena-watch", "athena watch 11:22: w1 pr opened #7"),
             ("you", None, "! gh pr view 7"),
             ("you", None, "ship it"),
             ("hq", None, "Shipping."),
-        ], "no thinking, tool call, tool result, subagent turn or task notice; the queued message once; the abandoned branch gone")
+        ], "no thinking, tool result, subagent turn or task notice; a tool call one line; the queued message once; "
+           "the abandoned branch gone")
+
+    def test_images_the_human_pasted_are_kept_by_their_number(self):
+        import base64
+        png = b"\x89PNG\r\n\x1a\nfake"
+        entries = [_entry("u1", None, "user", [{"type": "text", "text": "see [Image #3] and [Image #4]"},
+                                                {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                                             "data": base64.b64encode(png).decode()}},
+                                                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                                             "data": base64.b64encode(b"jpg").decode()}}],
+                          "2026-12-10T09:00:00Z")]
+        folder = self.tmp / "images"
+        said = hq_history.turns(transcript(self.home, "s-img", entries), folder)
+        self.assertEqual(said[0]["images"], {"3": "3.png", "4": "4.jpg"})
+        self.assertEqual((folder / "3.png").read_bytes(), png)
+        self.assertEqual(stat.S_IMODE(os.stat(folder / "3.png").st_mode), 0o600)
+
+    def test_a_tool_call_reads_as_claude_code_heads_it(self):
+        line = hq_history._tool_line
+        self.assertEqual(line({"name": "Bash", "input": {"command": "gh pr view 7\n  --json x"}}), "Bash(gh pr view 7 --json x)")
+        self.assertEqual(line({"name": "Read", "input": {"file_path": "/a/b/hq.py"}}), "Read(hq.py)")
+        self.assertEqual(line({"name": "mcp__claude_ai_Slack__slack_read_thread", "input": {}}), "slack_read_thread")
 
     def test_a_transcript_whose_chain_breaks_keeps_everything(self):
         entries = conversation()
@@ -141,7 +166,7 @@ class Archive(Case):
     def test_search_finds_a_turn_in_any_conversation_and_leaves_messages_out_unless_asked(self):
         transcript(self.home, "s-old", conversation())
         found = hq_history.search("DEDUP")
-        self.assertEqual([(m["session"], t["who"]) for m, _, t in found], [("s-old", "you"), ("s-old", "hq")])
+        self.assertEqual([(m["session"], t["who"]) for m, _, t in found], [("s-old", "you"), ("s-old", "hq"), ("s-old", "hq")])
         self.assertEqual(hq_history.search("pr opened"), [])
         self.assertEqual(len(hq_history.search("pr opened", messages=True)), 1)
 
@@ -183,7 +208,7 @@ class Commands(Case):
 
     def test_grep_searches_every_conversation_and_show_narrows_to_its_turns(self):
         out = self.cli("hq", "history", "--grep", "dedup")
-        self.assertIn("2 turns hold 'dedup'", out.stdout)
+        self.assertIn("3 turns hold 'dedup'", out.stdout)
         shown = self.cli("hq", "show", "1", "--grep", "dedup").stdout
         self.assertIn("The dedup is merged.", shown)
         self.assertNotIn("Shipping.", shown)
@@ -215,6 +240,43 @@ class Commands(Case):
             hq_history.resume(hq_history.find("1"))
 
 
+class Render(Case):
+    """render.py: Markdown for a terminal, as Claude Code draws it."""
+
+    def test_a_link_is_its_text_and_clickable(self):
+        line = render.markdown("see [#13624](https://github.com/o/r/pull/13624) and https://x.io/a.", 80)[0]
+        self.assertEqual(render.plain(line), "see #13624 and https://x.io/a.")
+        out = render.ansi(line)
+        self.assertIn("\x1b]8;;https://github.com/o/r/pull/13624\x1b\\", out)
+        self.assertIn("\x1b]8;;https://x.io/a\x1b\\", out, "a sentence's full stop is not the link's")
+
+    def test_bold_code_headings_and_lists_lose_their_marks(self):
+        lines = render.markdown("## Title\n**bold** and `code`\n- item one\n1. first\n> quoted\n```\nraw **x**\n```", 80)
+        self.assertEqual([render.plain(line) for line in lines],
+                         ["Title", "bold and code", "• item one", "1. first", "│ quoted", "  raw **x**"])
+        self.assertIn(("bold", "under"), [s for _, s, _ in lines[0]])
+        self.assertIn(("code",), [s for _, s, _ in lines[1]])
+
+    def test_a_wrapped_item_continues_under_its_text_within_the_width(self):
+        lines = render.markdown("- " + "word " * 30, 40)
+        self.assertTrue(all(render.width_of(render.plain(line)) <= 40 for line in lines))
+        self.assertTrue(render.plain(lines[1]).startswith("  word"))
+
+    def test_a_table_lines_up(self):
+        lines = render.markdown("| a | bb |\n|---|---|\n| ccc | d |", 80)
+        self.assertEqual([render.plain(line) for line in lines], ["a   │ bb", "ccc │ d "])
+
+    def test_an_image_links_to_what_was_pasted(self):
+        line = render.inline("look [Image #2] and [Image #9]", (), {"2": "http://127.0.0.1/hq/s/image/2"})
+        out = render.ansi(line)
+        self.assertIn("\x1b]8;;http://127.0.0.1/hq/s/image/2\x1b\\", out)
+        self.assertEqual(out.count("\x1b]8;;http"), 1, "an image the transcript didn't hold is no link")
+
+    def test_wide_characters_count_twice(self):
+        self.assertEqual(render.width_of("ab😀"), 4)
+        self.assertEqual(render.width_of(render.plain(render.wrap([("😀" * 30, (), None)], 10)[0])), 10)
+
+
 class Browse(Case):
     """`athena hq browse`: its state and layout apart from curses, and its window beside HQ."""
 
@@ -224,14 +286,16 @@ class Browse(Case):
         transcript(self.home, "s-older", [_entry("x1", None, "user", "an older ask", "2026-12-09T09:00:00Z")])
         transcript(self.home, "s-old", conversation())
 
-    def test_a_long_line_wraps_to_the_pane_keeping_its_list_indent(self):
-        lines = hq_history.wrap("- " + "word " * 30, 40)
-        self.assertTrue(all(len(line) <= 40 for line in lines))
-        self.assertTrue(lines[1].startswith("  "), "a wrapped bullet continues under its text")
-        laid = hq_history.layout(hq_history.read(hq_history.find("s-old")), 60)
-        self.assertEqual(laid[0][0], "head")
-        self.assertTrue(laid[0][1].startswith("You · "))
-        self.assertNotIn("pr opened", " ".join(text for _, text in laid))
+    def text(self, b, width=80):
+        return "\n".join(render.plain(line) for line in b.lines(width))
+
+    def test_a_conversation_reads_as_claude_code_shows_one(self):
+        b = hq_history.Browser()
+        text = self.text(b)
+        self.assertIn("> How is the dedup going?", text)
+        self.assertIn("● Checking the dedup.", text)
+        self.assertIn("⎿ Ran 1 tool call: Bash(ls)", text)
+        self.assertIn("› Message from @athena-watch: athena watch 11:22: w1 pr opened #7", text)
 
     def test_a_search_keeps_the_conversations_that_hold_it_and_opens_each_at_its_first_hit(self):
         b = hq_history.Browser()
@@ -240,25 +304,29 @@ class Browse(Case):
         self.assertEqual([r["session"] for r in b.shown], ["s-older"])
         b.filter("Shipping")
         b.first_hit(60)
-        self.assertIn("Shipping.", b.lines(60)[b.scroll + 2][1])
+        self.assertIn("Shipping.", render.plain(b.lines(60)[b.scroll + 2]))
         b.filter("")
         self.assertEqual(len(b.shown), 2)
 
     def test_up_and_down_pick_a_conversation_in_the_list_and_scroll_when_reading(self):
         b = hq_history.Browser()
-        b.step(1, 60)
+        terminal.handle(b, "down", 60, 10)
         self.assertEqual(b.current()["session"], "s-older")
-        b.step(5, 60)
+        terminal.handle(b, "down", 60, 10)
         self.assertEqual(b.pick, 1, "never past the last")
-        b.focus = "read"
-        b.step(3, 60)
-        self.assertEqual((b.pick, b.scroll), (1, 3))
+        terminal.handle(b, "[", 60, 10)
+        self.assertEqual(b.pick, 0)
+        terminal.handle(b, "right", 60, 10)
+        terminal.handle(b, "pgdn", 60, 10)
+        self.assertEqual((b.pick, b.focus, b.scroll), (0, "read", 10))
 
-    def test_messages_to_hq_show_only_when_asked(self):
+    def test_tools_and_messages_unfold_and_hide(self):
         b = hq_history.Browser()
-        self.assertNotIn("pr opened", " ".join(t for _, t in b.lines(80)))
-        b.messages = True
-        self.assertIn("pr opened", " ".join(t for _, t in b.lines(80)))
+        terminal.handle(b, "m", 80, 10)
+        self.assertIn("⎿ Bash(ls)", self.text(b))
+        terminal.handle(b, "h", 80, 10)
+        self.assertNotIn("Bash(ls)", self.text(b))
+        self.assertNotIn("pr opened", self.text(b))
 
     def test_window_opens_beside_hq_once_and_brings_it_forward_after(self):
         from athena.kernel import caps
@@ -334,3 +402,17 @@ class Page(DashCase):
         self.assertEqual(get(self.base, "/hq/0f9b2a54-1c2d-4e5f-8a9b-ffffffffffff")[0].status, 404)
         self.assertEqual(get(self.base, "/hq/..%2fhq.json")[0].status, 404)
         self.assertEqual(get(self.base, "/hq/s-old")[0].status, 404)
+        self.assertEqual(get(self.base, f"/hq/{self.old}/image/..%2f..%2fhq.json")[0].status, 404)
+        self.assertEqual(get(self.base, f"/hq/{self.old}/image/1")[0].status, 404, "no image kept by that number")
+
+    def test_a_pasted_image_is_served_and_linked_from_its_turn(self):
+        import base64
+        session = "1a2b3c4d-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+        transcript(self.home, session, [_entry("u1", None, "user", [
+            {"type": "text", "text": "look at [Image #1]"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(b"png!").decode()}}],
+            "2026-12-10T09:00:00Z")])
+        _, body = get(self.base, f"/hq/{session}")
+        self.assertIn(f'href="/hq/{session}/image/1"', body)
+        r, data = get(self.base, f"/hq/{session}/image/1")
+        self.assertEqual((r.status, r.header("Content-Type"), data), (200, "image/png", "png!"))

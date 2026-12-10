@@ -749,10 +749,13 @@ class Handler(BaseHTTPRequestHandler):
         from athena.cli import UserError
         from athena.kernel import caps
         history = caps.get("hq_history")
-        if not history or (session and not HQ_SESSION.match(session)):
+        session, _, image = session.partition("/image/")
+        if not history or (session and not HQ_SESSION.match(session)) or (image and not image.isdigit()):
             return self._not_found()
         d = self.dash
         root = d.store.dir
+        if image:
+            return self._hq_image(history, root, session, image)
         pick = lambda key: (query.get(key) or [""])[0]  # noqa: E731
         q, messages = pick("q")[:200], pick("messages") == "1"
         if session:
@@ -765,6 +768,15 @@ class Handler(BaseHTTPRequestHandler):
             main = history_page.list_main(history, root, q, messages)
         html = history_page.page(page.Page(d.now()), main, self._scheme(query), d.token, d.boot)
         return self._send(200, html, headers={"Cache-Control": "no-store"})
+
+    def _hq_image(self, history, root, session, n):
+        """An image the human pasted into an HQ conversation, as the history kept it; a 404 for any other file."""
+        folder = history.image_dir(session, root)
+        found = [p for p in folder.glob(f"{n}.*") if p.suffix.lower() in (".png", ".jpg", ".gif", ".webp") and not p.is_symlink()]
+        if not found or not found[0].is_file():
+            return self._not_found()
+        kind = mimetypes.guess_type(found[0].name)[0] or "application/octet-stream"
+        return self._send(200, found[0].read_bytes(), kind, {"Cache-Control": "private, max-age=3600"})
 
     def _static(self, name):
         target = page.STATIC / name

@@ -72,7 +72,7 @@ def conversation_main(history, root, meta, q="", messages=False) -> str:
     q = q.strip()
     params = ([f"q={quote(q)}"] if q else []) + ([] if messages else ["messages=1"])
     toggle = (f'<a class="pill" href="/hq/{e(meta["session"])}{e("?" + "&".join(params)) if params else ""}">'
-              f'{"Hide" if messages else "Show"} messages from the watch and workers</a>')
+              f'{"Hide" if messages else "Show"} tool calls and messages from the watch and workers</a>')
     counts = meta.get("counts") or {}
     facts = (f'<p class="facts"><span>{_when(history, meta.get("started"))} to {_when(history, meta.get("ended"))}</span>'
              f'<span>{e(history.lasted(meta))}</span><span>{counts.get("you", 0)} from you, {counts.get("hq", 0)} from HQ</span>'
@@ -85,18 +85,30 @@ def conversation_main(history, root, meta, q="", messages=False) -> str:
     hits = 0
     turns = []
     for i, turn in enumerate(said):
-        if turn["who"] == "from" and not messages:
+        if turn["who"] in history.QUIET and not messages:
             continue
         hit = bool(q) and history.matches(turn, q)
         hits += hit
+        if turn["who"] == "tool":
+            turns.append(f'<li id="t{i}" class="turn tool{" hit" if hit else ""}"><code>{e(turn["text"])}</code></li>')
+            continue
         stamp = _when(history, turn["ts"]) if turn["ts"] else ""
         turns.append(f'<li id="t{i}" class="turn {e(turn["who"])}{" hit" if hit else ""}"><p class="who">'
-                     f'<a href="#t{i}">{e(history.who_of(turn))}</a> {stamp}</p><div class="md">{markdown.render(turn["text"])}</div></li>')
+                     f'<a href="#t{i}">{e(history.who_of(turn))}</a> {stamp}</p>'
+                     f'<div class="md">{markdown.render(_linked_images(history, root, meta["session"], turn))}</div></li>')
     found = f'<p class="hint">{hits} turns hold &quot;{e(q)}&quot;, marked.</p>' if q else ""
     body = f'<ol class="turns">{"".join(turns)}</ol>' if turns else '<p class="empty">Nothing was said.</p>'
     back = f'/hq?q={e(quote(q))}' if q else "/hq"
     return (f'<p class="back"><a href="{back}">← HQ history</a></p>\n<article class="view hq-conversation">\n'
             f'<h1>HQ conversation {meta["n"]}</h1>\n{facts}\n<p class="tools">{toggle}</p>\n{found}{folded}{body}\n</article>\n')
+
+
+def _linked_images(history, root, session, turn) -> str:
+    """A turn's text with each `[Image #n]` the history kept made a link to it."""
+    def link(found):
+        n = found.group(1)
+        return f"[Image #{n}](/hq/{session}/image/{n})" if history.image_path(session, turn, n, root) else found.group(0)
+    return history._IMAGE.sub(link, turn["text"]) if turn.get("images") else turn["text"]
 
 
 def page(p, main, scheme, token, boot) -> str:
