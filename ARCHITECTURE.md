@@ -573,13 +573,15 @@ when that can't be reached, and then only while HQ is idle with an empty input b
 
 ## HQ history
 
-Files: `athena/caps/hq_history.py`, `athena/caps/dash/history.py`.
+Files: `athena/caps/hq_history/` (the archive in `__init__.py`, `render.py`, `terminal.py`), `athena/caps/dash/history.py`.
 
 A rotation ends a conversation, scrollback goes with its window, and Claude Code deletes a transcript after
 `cleanupPeriodDays` (30 unless set). So every HQ conversation is copied into `hq-history/<session>.json` as what was said:
-the human's turns, HQ's text, and with them the messages other sessions sent HQ (the watch, workers, doctor). Thinking,
-tool calls, tool results, subagents' turns and the notices Claude Code writes into a turn are left out, so a copy is about
-2% of its transcript. A transcript is a tree: a message the human edited and sent again leaves its first try on a branch,
+the human's turns, HQ's text, each tool call as one line (its name and what it ran or read), and the messages other
+sessions sent HQ (the watch, workers, doctor). Thinking, tool results, subagents' turns and the notices Claude Code writes
+into a turn are left out, so a copy is a few percent of its transcript. The images the human pasted are written from the
+transcript's base64 into `images/<session>/<n>.<ext>` by their `[Image #n]`: Claude Code's own copies sit in a temporary
+folder. A transcript is a tree: a message the human edited and sent again leaves its first try on a branch,
 so only the entries on the path back from the newest one are read (all of them when that path breaks).
 
 - **Copies.** `hq rotate` copies the conversation it ended, with its handoff as `handoffs/<session>.md`. `scan` copies
@@ -590,9 +592,12 @@ so only the entries on the path back from the newest one are read (all of them w
   0700 folder: a conversation holds what the human pasted into it.
 - **Numbers** count back from now: 0 is the running HQ, 1 the one before it. A session id, or its start, works too.
 - **Reading.** `athena hq history [--grep WORDS] [--messages]` lists them or searches them all; `athena hq show N
-  [--grep WORDS]` prints one as Markdown; `athena hq browse` reads them in a terminal, a list beside a reading pane
-  (`/` searches every conversation, `n` jumps to the next hit, `m` shows the messages; idle 30 s, it reads the list
-  again). It lives in a window of its own, `hq history`, right after HQ's in HQ's Rex session, so the sidebar lists it
+  [--grep WORDS]` prints one as Markdown; `athena hq browse` reads them in a terminal, a list beside a reading pane that
+  draws a conversation as Claude Code does (`render.py`): `>` prompts, `●` replies with their Markdown formatted, a link
+  as its clickable text (OSC 8) and `[Image #n]` as a link to the dashboard's `/hq/<session>/image/<n>`, a run of tool
+  calls and each message from another session folded to one dim line. It writes the screen with escape sequences, as
+  curses can't send a hyperlink (`/` searches every conversation, `n` jumps to the next hit, `m` unfolds, `h` hides tool
+  calls and messages; idle 30 s, it reads the list again). It lives in a window of its own, `hq history`, right after HQ's in HQ's Rex session, so the sidebar lists it
   under HQ: HQ's start and every rotation open it if it is gone and put it back after HQ's, never bringing it forward
   (`run/hq-browse.json`; config `hq_history_window: false` stops that). `--window` opens or brings it forward by hand. The dashboard's **HQ
   history** page (`/hq`) lists them, searches with `?q=`, and shows one at `/hq/<session>` with each turn its own

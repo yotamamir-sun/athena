@@ -2,8 +2,10 @@
 
 A rotation ends HQ's conversation. Claude Code keeps its transcript only for `cleanupPeriodDays` (30 unless set), and
 scrollback goes with the window. So each conversation is copied into `hq-history/<session>.json` as its turns: what the
-human said, what HQ answered, and the messages other sessions sent it (the watch, workers, doctor). Tool calls, tool results,
-thinking and subagents' reports are left out. `index.json` beside them is the listing, rebuilt from the copies when lost.
+human said, what HQ answered, each tool call as a line, the messages other sessions sent it (the watch, workers, doctor),
+and the images the human pasted (`images/<session>/`). Tool results, thinking and subagents' reports are left out.
+`index.json` beside them is the listing, rebuilt from the copies when lost. `render.py` draws a conversation for a terminal
+and `terminal.py` is `athena hq browse`.
 
 A copy is written when `athena hq rotate` ends a conversation, with the handoff it left (`handoffs/<session>.md`). Any HQ
 transcript still on disk that has no copy, or has grown since its copy, is copied by `scan`, which the listing, `show` and the
