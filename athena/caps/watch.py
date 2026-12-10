@@ -96,11 +96,19 @@ def _pr_lines(name, was, now) -> list:
     more = (now.get("comments") or 0) - (was.get("comments") or 0)
     if more > 0:
         lines.append(Line(f"{name} review comments +{more}", "wake", name))
+    elif (now.get("status_comments") or 0) > (was.get("status_comments") or 0):
+        lines.append(Line(f"{name} bot status #{now.get('number')}", "quiet", name,
+                          why=f"a known bot status comment only: {now.get('status_why') or 'expected'} (prs.STATUS_COMMENTS)"))
     elif (now.get("all_comments") or 0) > (was.get("all_comments") or 0):
         lines.append(Line(f"{name} bot comments #{now.get('number')}", "quiet", name,
                           why="comments or reviews by bots or the PR's author only; their inline threads ring as bot threads"))
     if now.get("review") and now.get("review") != was.get("review"):
-        lines.append(Line(f"{name} review {now['review']}", "wake", name))
+        auto = _auto_approval_only(was, now)
+        if auto:
+            lines.append(Line(f"{name} review {now['review']}", "quiet", name,
+                              why=f"the only new approval is a known auto-approver: {auto} (prs.AUTO_APPROVALS)"))
+        else:
+            lines.append(Line(f"{name} review {now['review']}", "wake", name))
     if now.get("state") != was.get("state"):
         lines.append(Line(f"{name} pr {str(now.get('state')).lower()}", "wake", name))
     if now.get("mergeable") == "CONFLICTING" and was.get("mergeable") != "CONFLICTING":
@@ -108,6 +116,16 @@ def _pr_lines(name, was, now) -> list:
     elif was.get("mergeable") == "CONFLICTING" and now.get("mergeable") == "MERGEABLE":
         lines.append(Line(f"{name} pr mergeable #{now.get('number')}", "routine", name))
     return lines
+
+
+def _auto_approval_only(was, now) -> str:
+    """Why an APPROVED decision is no news, or "": every approval new since `was` is a known auto-approver's, and there is one."""
+    if now.get("review") != "APPROVED":
+        return ""
+    before = {who for who, state in (was.get("reviews") or {}).items() if state == "APPROVED"}
+    new = [who for who, state in (now.get("reviews") or {}).items() if state == "APPROVED" and who not in before]
+    auto = now.get("auto_approved") or {}
+    return "; ".join(auto[who] for who in new) if new and all(who in auto for who in new) else ""
 
 
 class Dedupe:

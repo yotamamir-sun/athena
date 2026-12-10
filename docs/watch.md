@@ -80,6 +80,34 @@ Lines, as wakes:
 Each line carries the new thread ids as its key, so two new threads within ten minutes both ring. A bot's top-level comment or review
 body alone is still not sent: the quiet line `<w> bot comments #<n>` goes to `logs/watch-suppressed.log` with its reason.
 
+## Expected bot status messages
+
+Some bots post on a worker's PR in a way that only reports an expected status. They are not review comments, and they should not
+wake HQ. gh gives these bots' logins without `[bot]`, so `<w> review comments +N` used to count them as a person's comment.
+Each one is listed by its author and the text its body opens with, and the list is kept in one place, `athena/caps/prs.py`:
+
+- `STATUS_COMMENTS`: `sun-merge-queue` with a body opening `<!-- merge-queue -->`, the bot merge queue's status comment
+  ("In merge queue group ... build is running", "Not in the queue yet: not approved", "Merged"). A drop from the queue is
+  already told by its own `left queue` line, below.
+- `AUTO_APPROVALS`: `github-actions` with an APPROVED review opening `Auto-approved by low-complexity-auto-approve`, the
+  low-complexity auto-approver. Its approval is given again after every push.
+
+A new status comment is not counted in `review comments +N`. If it is the only new comment, the quiet line
+`<w> bot status #<n>` goes to `logs/watch-suppressed.log` with the bot and the reason. If the PR turns `APPROVED` and every
+approval new since the last fetch is a listed auto-approver's, `<w> review APPROVED` is quiet too and is logged the same way.
+
+Anything that does not match a listed shape is handled as before. These still ring:
+
+- a person's comment, even one that quotes the marker;
+- a comment from another bot that rings today, whether or not it carries the marker;
+- a merge-queue comment without its marker, or with the marker anywhere but at the start;
+- a person's approval, alone or given at the same time as the auto-approver's;
+- a `github-actions` approval with any other body;
+- an `APPROVED` decision that no new approval explains.
+
+To quiet another expected message, add its login, opening text and reason to the matching list. A bot's inline review threads
+are not affected by these lists: they ring as `bot threads`, above.
+
 ## A followed PR the merge queue drops
 
 The bot merge queue (merge-queue.ops.sun.security) drops a PR when a required check fails on its rebase, when the rebase conflicts,

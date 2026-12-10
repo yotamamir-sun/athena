@@ -13,6 +13,10 @@ SUMMARY = "follow PRs: checks, reviews, whose move, stacks and threads"
 FIELDS = ("number,url,title,state,isDraft,reviewDecision,headRefOid,mergeable,statusCheckRollup,comments,reviews,"
           "reviewRequests,latestReviews,autoMergeRequest,mergeStateStatus,baseRefName,headRefName,author,createdAt")
 BOTS = {"github-actions", "github-advanced-security", "copilot", "linear-code"}
+# Expected bot status messages: the one list of them (docs/watch.md, "Expected bot status messages"). Each is a login (gh drops
+# `[bot]`) and the text that opens the body; one of these never wakes HQ, and anything else from the same bot still does.
+STATUS_COMMENTS = (("sun-merge-queue", "<!-- merge-queue -->", "merge queue status"),)
+AUTO_APPROVALS = (("github-actions", "Auto-approved by low-complexity-auto-approve", "low-complexity auto-approver"),)
 FETCH_EVERY = 120
 RATE_BACKOFF = 900
 GH_TIMEOUT = 30  # one gh call, on the wall clock (world.run); past it the call is killed and its item skipped this round
@@ -206,10 +210,20 @@ def _teammate_reviewed_at(data) -> str:
     return max(times, default="")
 
 
+def known_shape(item, shapes) -> str:
+    """The reason a comment or review is one of the expected bot messages in `shapes`, or "": its author and how its body opens."""
+    item = item if isinstance(item, dict) else {}
+    login = str((item.get("author") or {}).get("login") or "").lower().removesuffix("[bot]")
+    body = str(item.get("body") or "").lstrip()
+    return next((f"{who} {why}, expected" for who, opens, why in shapes if login == who and body.startswith(opens)), "")
+
+
 def reduce(data: dict) -> dict:
     owner = str((data.get("author") or {}).get("login") or "").lower()
-    humans = [c for c in list(data.get("comments") or []) + [r for r in data.get("reviews") or [] if r.get("body")]
-              if not is_bot(c.get("author")) and str((c.get("author") or {}).get("login") or "").lower() != owner]
+    said = list(data.get("comments") or []) + [r for r in data.get("reviews") or [] if r.get("body")]
+    status = [why for why in (known_shape(c, STATUS_COMMENTS) for c in said) if why]
+    humans = [c for c in said if not is_bot(c.get("author")) and not known_shape(c, STATUS_COMMENTS)
+              and str((c.get("author") or {}).get("login") or "").lower() != owner]
     return {"number": data.get("number"), "url": data.get("url"), "title": data.get("title"), "state": data.get("state"),
             "draft": bool(data.get("isDraft")), "review": data.get("reviewDecision") or "",
             "head": data.get("headRefOid"), "mergeable": data.get("mergeable"),
@@ -219,6 +233,10 @@ def reduce(data: dict) -> dict:
                                       for r in data.get("reviewRequests") or []) if n],
             "reviews": {r["author"]["login"]: r.get("state") for r in data.get("latestReviews") or []
                         if (r.get("author") or {}).get("login")},
+            "status_comments": len(status), "status_why": status[-1] if status else "",
+            "auto_approved": {r["author"]["login"]: why for r in data.get("latestReviews") or []
+                              if (r.get("author") or {}).get("login") and r.get("state") == "APPROVED"
+                              for why in [known_shape(r, AUTO_APPROVALS)] if why},
             "teammate_reviewed_at": _teammate_reviewed_at(data), "queued": _queued(data), "queue": _queue_check(data), "author": owner,
             "auto_merge": bool(data.get("autoMergeRequest")), "base": data.get("baseRefName"),
             "branch": data.get("headRefName"), "merge_state": data.get("mergeStateStatus"), "created": data.get("createdAt") or ""}
