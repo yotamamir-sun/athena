@@ -589,8 +589,9 @@ def snooze_choices() -> str:
 
 
 def nav(here="") -> str:
-    """The links to the dash's other pages, beside the lockup: Tickets, and Flame while its capability is on."""
+    """The links to the dash's other pages, beside the lockup: Tickets, then HQ history and Flame while their capabilities are on."""
     from athena.kernel import caps
-    pages = [("/tickets", "tickets", "Tickets")] + ([("/flame", "flame", "Flame")] if caps.get("flame") else [])
+    pages = ([("/tickets", "tickets", "Tickets")] + ([("/hq", "hq", "HQ history")] if caps.get("hq_history") else [])
+             + ([("/flame", "flame", "Flame")] if caps.get("flame") else []))
     links = "".join(f'<a href="{href}"{" aria-current=" + chr(34) + "page" + chr(34) if here == key else ""}>{name}</a>' for href, key, name in pages)
     return f'<nav class="pages" aria-label="Pages">{links}</nav>\n'

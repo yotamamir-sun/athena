@@ -13,11 +13,13 @@ Computed by `state`, never stored. `unrecorded` and `lost` are a lost hq.json, w
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from athena.cli import UserError
 from athena.kernel import agents, bus, caps, config, inbox, lab, sandbox, store
@@ -165,7 +167,7 @@ def _launch(record, args, cwd, inline=False, held=None) -> dict:
         place = agents.place_of(record)
     else:
         held = _trust(cwd)
-        place = agents.restart(ctx.backend, record, name(), cwd, args, HQ_ENV, label=name(), relay=True)
+        place = agents.restart(ctx.backend, record, name(), cwd, args, HQ_ENV, label=name(), relay=True, in_place=True)
     _label(ctx.backend, place)
     try:
         ctx.backend.to_front(place.space)
@@ -189,6 +191,7 @@ def open_hq(model=None, focus=True, routine=True) -> dict:
     if out["outcome"] != "running":
         if routine:
             _send_routine(out)
+        _history_window()
         # Last, once the new place is on record and HQ has its routine: `athena hq` typed in HQ's old block ends with it.
         agents.close_replaced(caps.CTX.backend, before, agents.place_of(out))
     return out
@@ -508,8 +511,9 @@ def build_handoff(threads=None, now=None, previous_session=None) -> str:
     head = [f"# HQ handoff · {time.strftime('%Y-%m-%d %H:%M', time.localtime(now))}", "",
             "Written by `athena hq rotate` from athena's state. Where this and `athena status --pr` differ, trust status."]
     if previous_session:
-        head.append(f"Previous HQ conversation: `claude --resume {previous_session}`, only if a thread needs it, and only in a separate "
-                    "terminal, never from HQ's Bash: there it would run as a nested session of HQ.")
+        head.append(f"Previous HQ conversation: `{previous_session}`. When a thread needs what was said there, or the human refers "
+                    "to it: `athena hq show 1 --grep <words>` reads it, `athena hq history --grep <words>` searches every earlier one. "
+                    f"Never `claude --resume {previous_session}` from HQ's Bash: there it would run as a nested session of HQ.")
     sections = [("Fleet", _fleet(rows)), ("PRs", _prs(rows)), ("Open items", open_items), ("In-flight threads", thread_lines)]
     orders = ("Standing orders", [f"Read in full: {store.path('standing-orders.md')}", f"Repo map: {store.path('repo-map.md')}",
                                   f"Notes: {store.path('notes.md')}"])
@@ -594,7 +598,28 @@ def rotate(threads=None, dry_run=False, if_context_over=None, unattended=False) 
                      ROTATED.format(handoff=handoff), "rotation", forget=True, unattended=unattended)
     if _threads_file().exists():
         os.replace(_threads_file(), _threads_file().with_name("threads.prev.md"))
+    _keep(previous, text)
+    _history_window()
     return {"outcome": "rotated", **updated}
+
+
+def _history_window():
+    """HQ history's window, right after HQ's in its session (hq_history.ensure_window), and what became of it said when it failed."""
+    history = caps.get("hq_history")
+    done = history.ensure_window() if history else None
+    if done and done.startswith("not opened"):
+        print(f"HQ history's window: {done}", file=sys.stderr)
+
+
+def _keep(session, handoff):
+    """The conversation a rotation ended, into the HQ history with the handoff it left. Said, never fatal: HQ is already back."""
+    history = caps.get("hq_history")
+    if not history or not session:
+        return
+    try:
+        history.archive(session, ended_by="rotation", handoff=handoff)
+    except Exception as exc:  # noqa: BLE001
+        print(f"conversation {session} was not kept in the HQ history ({exc}); `athena hq history` copies it later", file=sys.stderr)
 
 
 def _around_hq(args):
@@ -642,7 +667,16 @@ def _detach(*argv) -> Path:
 
 
 def _configure(p):
-    p.add_argument("action", nargs="?", choices=["open", "rotate", "status", "stop"], default="open")
+    p.add_argument("action", nargs="?", choices=["open", "rotate", "status", "stop", "history", "show", "browse", "resume"],
+                   default="open",
+                   help="history: past HQ conversations, newest first (0 is the running one); show N|ID: one, as text; "
+                        "browse: pick and read them in this terminal (--window: in a window beside HQ); "
+                        "resume N|ID: one in full, tools and all, forked into a new window")
+    p.add_argument("--window", action="store_true", help="browse: in a window of its own in HQ's Rex session")
+    p.add_argument("conversation", nargs="?", metavar="N|ID", help="show, resume: a number from `hq history`, or a session id")
+    p.add_argument("--grep", metavar="WORDS", help="history: the turns holding WORDS across every conversation; show: only those turns")
+    p.add_argument("--messages", action="store_true", help="history, show: also what the watch, workers and doctor sent HQ")
+    p.add_argument("--limit", type=int, default=30, help="history: at most this many rows (default 30)")
     p.add_argument("--no-routine", action="store_true", help="open it without sending its start routine")
     p.add_argument("--cwd", help="open: HQ's folder (default: config projects_dir)")
     p.add_argument("--no-focus", action="store_true", help="open: don't bring HQ's session forward")
@@ -669,6 +703,8 @@ def _run(args):
         out = open_hq(args.model, focus=not args.no_focus, routine=not args.no_routine)
         print(f"HQ {out['outcome']} in session {out.get('space')}")
         _around_hq(args)
+    elif args.action in ("history", "show", "browse", "resume"):
+        return _history(args)
     elif args.action == "stop":
         print("HQ stopped" if stop(args.force) else "no HQ on this backend")
     elif args.action == "status":
@@ -697,6 +733,50 @@ def _run(args):
         store.write_text(handoff, build_handoff(threads_for_handoff(load()), previous_session=trusted_session()))
         log = _detach("hq", "rotate", "--now", *extra)
         print(f"handoff written to {handoff}; rotating HQ once it is idle; log at {log}")
+    return 0
+
+
+def _history(args):
+    history = caps.get("hq_history")
+    if not history:
+        raise UserError("the hq_history capability is off (rex.caps)")
+    board = caps.get("dash")
+    dash = f"{board.url()}hq" if board else "the dashboard's History page"
+    if args.action == "history" and args.grep:
+        found = history.search(args.grep, messages=args.messages)
+        for meta, _, turn in found[:max(args.limit, 1) * 10]:
+            print(f"{meta['n']:>3}  {history.when(turn['ts'])}  {history.who_of(turn)}: {history.snippet(turn['text'], args.grep)}")
+        print(f"{len(found)} turns hold {args.grep!r}; `athena hq show N --grep {shlex.quote(args.grep)}` reads them in place"
+              + (f", or {dash}?q={quote(args.grep)}" if board else ""))
+        return 0
+    if args.action == "browse":
+        if args.window:
+            out = history.open_window()
+            print(f"HQ history {out['outcome']} in a window of HQ's session")
+            return 0
+        if not sys.stdout.isatty():
+            raise UserError("hq browse needs a terminal: `athena hq browse --window` opens one beside HQ, `athena hq history` prints")
+        history.browse()
+        return 0
+    if args.action == "history":
+        rows = history.conversations()
+        for meta in rows[:max(args.limit, 1)]:
+            counts = meta.get("counts") or {}
+            print(f"{meta['n']:>3}  {history.when(meta.get('started'))}  {history.lasted(meta):>6}  "
+                  f"{counts.get('you', 0):>3} from you  {meta['session'][:8]}  {'(running) ' if meta.get('live') else ''}{meta.get('first') or ''}")
+        print(f"{len(rows)} HQ conversations; `athena hq show N` reads one, --grep searches them all, or {dash}")
+        return 0
+    if not args.conversation:
+        raise UserError(f"hq {args.action} needs a conversation: a number from `athena hq history`, or a session id")
+    meta = history.find(args.conversation)
+    if args.action == "resume":
+        out = history.resume(meta)
+        print(f"conversation {meta['n']} resumed, forked as {out['fork']}, in a new window: {out['command']}")
+        return 0
+    said = history.read(meta)
+    if args.grep:
+        said = [t for t in said if history.matches(t, args.grep) and (args.messages or t["who"] != "from")]
+    sys.stdout.write(history.as_markdown(meta, said, messages=args.messages or bool(args.grep)))
     return 0
 
 

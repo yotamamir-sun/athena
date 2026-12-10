@@ -144,6 +144,12 @@ class Backend(Base):
         except (KeyError, IndexError, TypeError):
             raise BackendError("bad_reply", f"split without its block: {str(out)[:200]}")
 
+    def swap(self, space, block, other):
+        self._run("swap", "-s", space, block, other)
+
+    def move_window(self, space, window, after):
+        self._run("window", "move", "-s", space, window, "--after", after)
+
     def spaces(self) -> list:
         return [{"id": s["session_id"], "label": s.get("label")}
                 for s in _parsed(self._run("ls", "--json")).get("sessions") or []]

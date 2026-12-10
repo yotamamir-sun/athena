@@ -189,19 +189,30 @@ def forget_repo_session(space):
     store.write_json(_repo_sessions(), {k: v for k, v in known.items() if v != space})
 
 
-def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude", relay=False) -> Place:
+def restart(backend, record, name, cwd, argv, env=None, label=None, agent="claude", relay=False, in_place=False) -> Place:
     """In a new window of the same space when it still exists, else in a new space. Its window and block carry its name.
     The old block stays open: the caller records the new place, then closes it with close_replaced. With `relay`, the block runs
-    `relay_script`, so a later relaunch can stay in it."""
+    `relay_script`, so a later relaunch can stay in it. With `in_place`, the new block then trades places with the old one, so it
+    sits where the old one sat, beside the human's own blocks in that window, and the old one goes to the new window, which
+    closes with it."""
     pid_file(name).unlink(missing_ok=True)
     run = ["/bin/sh", str(launcher(name, cwd, argv, env, agent))]
     if relay:
         _armed(name).unlink(missing_ok=True)  # a new relay never runs an arm left from before it
         run = ["/bin/sh", str(relay_script(name))]
     known = {s["id"] for s in backend.spaces()}
-    if record.get("space") in known:
-        return backend.new_window(record["space"], cwd, run, window_label=name, block_label=name, focus=True)
-    return backend.create(label or name, cwd, run, block_label=name, window_label=name)
+    if record.get("space") not in known:
+        return backend.create(label or name, cwd, run, block_label=name, window_label=name)
+    place = backend.new_window(record["space"], cwd, run, window_label=name, block_label=name, focus=True)
+    if in_place and record.get("block") and record.get("window"):
+        try:
+            if backend.has_block(place_of(record)):
+                backend.swap(place.space, place.block, record["block"])
+                backend.focus(place.space, record["window"])
+                return Place(place.space, place.block, record["window"])
+        except BackendError:
+            pass  # the old block went meanwhile: the new window stands
+    return place
 
 
 ARM_FRESH = 30  # seconds an arm is taken whoever wrote it: the /exit it was written for has just landed

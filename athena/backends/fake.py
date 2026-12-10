@@ -91,6 +91,24 @@ class Backend(Base):
         _save(data)
         return Place(place.space, block)
 
+    def swap(self, space, block, other):
+        data = _load()
+        first, second = self._b(data, Place(space, block)), self._b(data, Place(space, other))
+        first["window"], second["window"] = second.get("window"), first.get("window")
+        data.setdefault("swapped", []).append([block, other])
+        _save(data)
+
+    def move_window(self, space, window, after):
+        data = _load()
+        self._check(data)
+        windows = (data["spaces"].get(space) or {}).get("windows") or {}
+        if window not in windows or after not in windows:
+            raise BackendError("not_found", f"{window} or {after}")
+        order = [w for w in windows if w != window]
+        order.insert(order.index(after) + 1, window)
+        data["spaces"][space]["windows"] = {w: windows[w] for w in order}
+        _save(data)
+
     def spaces(self):
         data = _load()
         self._check(data)

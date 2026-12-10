@@ -53,6 +53,14 @@ class Backend:
     def split(self, place: Place, cwd: str, argv: list, label: str, ratio: int = 50) -> Place:
         raise NotImplementedError
 
+    def swap(self, space: str, block: str, other: str):
+        """Two blocks of one space trade places, across windows too; every other block keeps its place and size."""
+        raise NotImplementedError
+
+    def move_window(self, space: str, window: str, after: str):
+        """`window` right after `after` in its space's window order: the order Rex's sidebar lists them in."""
+        raise NotImplementedError
+
     def spaces(self) -> list:
         """[{id, label}]"""
         raise NotImplementedError
