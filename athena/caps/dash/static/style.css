@@ -370,3 +370,34 @@ main.ticketed .snoozed { display: none; }
 @keyframes draw { from { transform: scaleX(0); } }
 @keyframes reveal { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 @keyframes unfold { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 -4px 0); } } /* a moving edge, top down */
+
+/* HQ history (dash/history.py): past HQ conversations, one per row, and one in full as turns. */
+.hq-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 14px 0 6px; }
+.hq-search input[type=search] { flex: 1 1 280px; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--wash); color: var(--ink); font: inherit; }
+.hq-row { padding: 12px 0 13px; border-bottom: 1px solid var(--rule); }
+.hq-row .line { margin: 0; display: flex; align-items: baseline; gap: 10px; font-weight: 600; overflow-wrap: anywhere; }
+.hq-row .meta { padding-left: calc(2ch + 10px); }
+.ago { margin-left: 4px; color: var(--muted); }
+.ago:not(:empty)::before { content: "· "; }
+.hq-row .n { min-width: 2ch; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 400; }
+.hq-row .label { flex: none; color: var(--thread); font-size: 12.5px; }
+.hq-hits { margin: 18px 0 0; }
+.hq-hits h3 { margin: 0 0 6px; font-size: 15px; }
+.hq-hits h3 .count { color: var(--muted); font-weight: 400; }
+.hq-hits li { padding: 6px 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; overflow-wrap: anywhere; }
+.hq-hits li a { text-decoration: none; }
+.who.you, .turn.you .who a { color: var(--thread); }
+.hq .hint { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+.hq-conversation .tools { margin: -14px 0 18px; }
+.hq-conversation .handoff { margin: 0 0 22px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 8px; }
+.hq-conversation .handoff summary { cursor: pointer; font-weight: 600; }
+.hq-conversation .handoff .md { margin-top: 10px; font-size: 13.5px; }
+.turns { list-style: none; margin: 0; padding: 0; }
+.turn { padding: 14px 0 16px; border-bottom: 1px solid var(--rule); scroll-margin-top: 16px; }
+.turn .who { margin: 0 0 6px; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.turn .who a { text-decoration: none; }
+.turn .who time { font-weight: 400; margin-left: 6px; }
+.turn.you { padding-left: 14px; border-left: 2px solid var(--thread); }
+.turn.from { opacity: .72; font-size: 13px; }
+.turn.hit { background: var(--wash); }
+.turn:target { outline: 2px solid var(--thread); outline-offset: 4px; }

@@ -76,7 +76,7 @@ The kernel (`athena/kernel/`):
 | `store.py` | The state dir (`~/Library/Application Support/athena`, or `ATHENA_STATE_DIR`): atomic JSON writes, appended lines that a torn write can't merge, `flock` locks (most under `locks/`; `ask.lock` and `doctor.lock` at the top of the state dir), and the trash, so nothing is deleted outright. |
 | `ledger.py` | `ledger.jsonl`, the append-only record of every worker, and the state machines read from it: `LIFECYCLE`, `phase`, and the goal's moves (`GOAL_MOVES`). It also keeps a snapshot of the live workers in `run/ledger-live.json` and restores from it. |
 | `bus.py` | `events.jsonl`: any process emits an event, readers follow it by byte offset. It rotates at 4 MiB, and `emit` never raises. |
-| `config.py` | `config.json` in the state dir. Top-level keys (`model`, `effort`, `hq_model`, `hq_rotate_tokens`, `human_merge_repos`, `push_unguarded_repos` (repos where any push goes, see Rules), Slack and CI keys, ...) and a `rex` block for the rest (`binary`, `server`, `caps`, `modules`, `dash_port`, `max_workers`, `claude` and `pi`, the two agents' commands, ...). A file that doesn't parse falls back to the last good copy, `run/config.good.json`. |
+| `config.py` | `config.json` in the state dir. Top-level keys (`model`, `effort`, `hq_model`, `hq_rotate_tokens`, `hq_history_window`, `human_merge_repos`, `push_unguarded_repos` (repos where any push goes, see Rules), Slack and CI keys, ...) and a `rex` block for the rest (`binary`, `server`, `caps`, `modules`, `dash_port`, `max_workers`, `claude` and `pi`, the two agents' commands, ...). A file that doesn't parse falls back to the last good copy, `run/config.good.json`. |
 | `backend.py` | The session backend interface: create a session or window, read a screen, type, press a key, close, label, follow events. |
 | `agents.py` | A Claude (or a Pi) in a place, independent of the backend: start it from a launcher, read what state it is in, type to it safely (a Pi: post to its inbox), make it exit, kill it. |
 | `inbox.py` | What athena says to HQ: a message to HQ's cross-session inbox socket, only while it is the running HQ's own; typed through `agents.py` only when that can't be reached. |
@@ -90,7 +90,7 @@ The kernel (`athena/kernel/`):
 ## Capabilities
 
 A capability is a module or package in `athena/caps/` with `SUMMARY` (one line) and `commands()`, which returns
-`{verb: Command}`. It may also define any of these, each found by name (`athena/kernel/caps.py`):
+`{verb: Command}` (`hq_history`'s is empty: its verbs are `hq`'s). It may also define any of these, each found by name (`athena/kernel/caps.py`):
 
 | Function | What it gives | Who calls it |
 |---|---|---|
@@ -105,7 +105,7 @@ through `ctx.cap(name)`, which is `None` when that one is absent, so leaving one
 
 The capabilities, by what they are for:
 
-- **Sessions:** `hq` (HQ's session, rotation, handoff), `spawn`, `send` (`send`, `nudge`, `keys`, `screen`), `retire`,
+- **Sessions:** `hq` (HQ's session, rotation, handoff), `hq_history` (every past HQ conversation), `spawn`, `send` (`send`, `nudge`, `keys`, `screen`), `retire`,
   `trust`, `brief`, `profiles`, `sessions`.
 - **What the sessions say:** `hooks`, `report`, `rules`, `progress`, `limits`.
 - **Following work:** `watch`, `prs`, `follow`, `reviews`, `slack`.
@@ -561,12 +561,48 @@ when that can't be reached, and then only while HQ is idle with an empty input b
    the session start. The fresh Claude starts in the same block, under the old conversation, which stays there to
    scroll back to. HQ's block runs a relay (`run/<hq>.relay.sh`): it runs the launcher as a child, and runs it again
    when the rotation armed it (`run/<hq>.relaunch`) before the `/exit`. Rex can't start a program in a block whose
-   program has ended, so an HQ started before the relay, or a block that is gone, gets a new window in HQ's session, as
-   before, and that window's relay serves the next rotation. With nothing armed, the relay ends with its Claude. The arm
+   program has ended, so an HQ started before the relay, or a block that is gone, gets a new window in HQ's session, and
+   that window's relay serves the next rotation. While the old block is still there, the new one then trades places
+   with it (`backend.swap`), so HQ comes back where it was, beside any block of the human's own in that window, and the
+   window it was started in closes with the old block. With nothing armed, the relay ends with its Claude. The arm
    names its rotation's pid and time: the relay takes it only while it is under 30 s old, or its rotation still runs (under
    10 minutes), and deletes it otherwise, so a killed rotation never brings an unprompted HQ back on the human's own `/exit`.
 4. The old conversation stays resumable, recorded in `hq.json` as `previous_session`, and `threads.md` moves to
-   `threads.prev.md`.
+   `threads.prev.md`. It is copied into the HQ history with the handoff it left (below); a copy that fails is said in
+   `logs/hq-restart.log` and made by the next scan, and never fails the rotation.
+
+## HQ history
+
+Files: `athena/caps/hq_history.py`, `athena/caps/dash/history.py`.
+
+A rotation ends a conversation, scrollback goes with its window, and Claude Code deletes a transcript after
+`cleanupPeriodDays` (30 unless set). So every HQ conversation is copied into `hq-history/<session>.json` as what was said:
+the human's turns, HQ's text, and with them the messages other sessions sent HQ (the watch, workers, doctor). Thinking,
+tool calls, tool results, subagents' turns and the notices Claude Code writes into a turn are left out, so a copy is about
+2% of its transcript. A transcript is a tree: a message the human edited and sent again leaves its first try on a branch,
+so only the entries on the path back from the newest one are read (all of them when that path breaks).
+
+- **Copies.** `hq rotate` copies the conversation it ended, with its handoff as `handoffs/<session>.md`. `scan` copies
+  every HQ transcript on disk that has none, or has grown since, or was copied by an older reading (`FORMAT`), so
+  conversations from before this are found too. A transcript is HQ's when its head names config's HQ name as its agent;
+  `scan.json` remembers the ones that are not, so each is read once. The running conversation is never copied: it is
+  read from its transcript. `index.json` is the listing, rebuilt from the copies when lost. Everything is 0600 in a
+  0700 folder: a conversation holds what the human pasted into it.
+- **Numbers** count back from now: 0 is the running HQ, 1 the one before it. A session id, or its start, works too.
+- **Reading.** `athena hq history [--grep WORDS] [--messages]` lists them or searches them all; `athena hq show N
+  [--grep WORDS]` prints one as Markdown; `athena hq browse` reads them in a terminal, a list beside a reading pane
+  (`/` searches every conversation, `n` jumps to the next hit, `m` shows the messages; idle 30 s, it reads the list
+  again). It lives in a window of its own, `hq history`, right after HQ's in HQ's Rex session, so the sidebar lists it
+  under HQ: HQ's start and every rotation open it if it is gone and put it back after HQ's, never bringing it forward
+  (`run/hq-browse.json`; config `hq_history_window: false` stops that). `--window` opens or brings it forward by hand. The dashboard's **HQ
+  history** page (`/hq`) lists them, searches with `?q=`, and shows one at `/hq/<session>` with each turn its own
+  anchor and the handoff it left folded above.
+- **Resuming.** `athena hq resume N` opens the full conversation, tools and all, in a new window of HQ's session:
+  `claude --resume <id> --fork-session --session-id <new>`, so the old transcript is never written to, named
+  `hq-past-<date>` so doctor never takes it for a second HQ. The fork's id goes into `scan.json`, since a fork carries
+  the old head and HQ's agent name in it. It needs Claude Code's transcript; once that is gone, `show` still reads it.
+- **HQ itself** is pointed at it by the handoff: when a thread needs what an earlier HQ said, or the human refers to
+  it, `athena hq show 1 --grep <words>` or `athena hq history --grep <words>`, never `claude --resume` from its Bash.
 
 A rotation is refused during a usage limit or right after an account change. Workers, the dashboard and the watch keep
 running through it.
@@ -639,6 +675,7 @@ The state dir is `~/Library/Application Support/athena`, or `ATHENA_STATE_DIR`. 
 | `settings/<name>.json`, `settings/hq-rex.json` | `spawn`, `hq` | each session's `--settings` |
 | `hq.json`, `hq.json.prev`, `hq-start.json` | `hq`, HQ's SessionStart hook | where HQ runs and on which conversation |
 | `handoff.md`, `threads.md` | `hq rotate`, HQ | the rotation's handoff and in-flight threads |
+| `hq-history/` | `hq rotate`, `hq_history.scan` | every past HQ conversation as what was said, `index.json`, `scan.json`, `handoffs/` |
 | `needs-you.json`, `items-archive.jsonl`, `actions.jsonl`, `requests.jsonl` | `items`, the dashboard | items, old items, the dashboard's answers, the request log |
 | `dismissed-prs.json` | the dashboard | PR rows the human dismissed |
 | `health.json`, `doctor.json` | `doctor` | the last pass, and doctor's memory |

@@ -32,6 +32,7 @@ SEARCH_MAX = 50
 HEADED = ("go", "auto-merge")  # answers bound to the PR head the page showed
 FLAME_SCOPE = re.compile(r"^(athena|hq|workers|all|worker:[A-Za-z0-9._+:/@-]{1,40}|ticket:[A-Za-z0-9._+:/@-]{1,40})$")
 FLAME_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+HQ_SESSION = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 PREVIEWS = "previews"
 PREVIEW_CSP = "sandbox allow-scripts"
 HEAD_TEXT = re.compile(r"^[0-9a-f]{7,40}$")
@@ -711,6 +712,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(path[len("/static/"):])
             if path in ("/flame", "/flame/data", "/flame/status"):
                 return self._flame(path, query)
+            if path == "/hq" or path.startswith("/hq/"):
+                return self._hq_history(path[len("/hq/"):] if path.startswith("/hq/") else "", query)
         except Exception as exc:  # noqa: BLE001
             print(f"{path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             return self._send(500, "render failed\n", "text/plain; charset=utf-8")
@@ -738,6 +741,30 @@ class Handler(BaseHTTPRequestHandler):
         head = head.replace("</head>", f'<link rel="stylesheet" href="/static/flame.css?v={page.e(d.boot)}">\n</head>', 1)
         foot = p.foot(d.boot).replace("</body>", f'<script src="/static/flame.js?v={page.e(d.boot)}"></script>\n</body>', 1)
         return self._send(200, f"{head}\n{flame_page.body()}\n{foot}", headers={"Cache-Control": "no-store"})
+
+    def _hq_history(self, session, query):
+        """The History pages (dash/history.py): every HQ conversation, or one by its session id; a 404 when hq_history is off or no
+        conversation has that id. Reads the state dir this dash serves."""
+        from athena.caps.dash import history as history_page
+        from athena.cli import UserError
+        from athena.kernel import caps
+        history = caps.get("hq_history")
+        if not history or (session and not HQ_SESSION.match(session)):
+            return self._not_found()
+        d = self.dash
+        root = d.store.dir
+        pick = lambda key: (query.get(key) or [""])[0]  # noqa: E731
+        q, messages = pick("q")[:200], pick("messages") == "1"
+        if session:
+            try:
+                meta = history.find(session, root)  # a link kept from a search may name one no listing has copied yet
+            except UserError:
+                return self._not_found()
+            main = history_page.conversation_main(history, root, meta, q, messages)
+        else:
+            main = history_page.list_main(history, root, q, messages)
+        html = history_page.page(page.Page(d.now()), main, self._scheme(query), d.token, d.boot)
+        return self._send(200, html, headers={"Cache-Control": "no-store"})
 
     def _static(self, name):
         target = page.STATIC / name

@@ -133,6 +133,25 @@ is whole. One index runs at a time: a second one prints `an index is already run
 it: opening the Flame page updates an index more than 5 minutes old in the background. `status` prints the index's size, what
 it covers and its last run. [flame.md](flame.md) has the design.
 
+## `athena hq history | show N | browse | resume N`
+
+Every past HQ conversation, kept in the state dir as what was said, past rotations and past Claude Code's 30-day transcript
+cleanup. Numbers count back from now: 0 is the running HQ, 1 the one before it; a session id, or its start, works too.
+
+- `athena hq history` lists them: when each started, how long it ran, how many times you spoke, and your first words in it.
+  `--grep WORDS` searches every one instead, a line per turn that holds them.
+- `athena hq show N` prints one as Markdown, your turns and HQ's. `--grep WORDS` keeps only the turns that hold them.
+- `athena hq browse` reads them in this terminal: the list on the left, the picked conversation on the right. Up and down
+  pick one, right or Tab moves into it to scroll, `/` searches every conversation and opens each at its first hit, `n` and
+  `N` step through the hits, `m` shows the messages, `R` resumes it, `q` quits. It keeps a window of its own, `hq history`,
+  right after HQ's in HQ's Rex session: HQ's start and every rotation open it again if it was closed, without bringing it
+  forward (set config `hq_history_window` to `false` to stop that). `--window` opens it, or brings it forward.
+- `athena hq resume N` opens the full conversation, tools and all, forked into a new window of HQ's session, so the old
+  one is never written to. Only while Claude Code still keeps its transcript.
+
+`--messages` adds what the watch, workers and doctor sent HQ. The dashboard's **HQ history** page (`/hq`) shows the same,
+with search. The first listing copies every HQ transcript still on disk, so conversations from before this are there too.
+
 ## `athena relaunch <worker>... | hq | --all [--if-idle]`
 
 Restarts a live worker, or HQ, in place: on its own conversation, with its own flags, in its own Rex window. A routing switch

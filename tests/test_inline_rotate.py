@@ -18,6 +18,7 @@ class InlineRotation(Case):
 
     def setUp(self):
         super().setUp()
+        self.write_config(hq_history_window=False)  # HQ's own block only: test_hq_history covers the window kept beside it
         self.backend = caps.CTX.backend
         self.old = self.backend.create("athena", str(self.tmp), ["/bin/sh", "athena.relay.sh"], block_label="athena",
                                        window_label="athena")
@@ -69,6 +70,9 @@ class InlineRotation(Case):
         record = hq.load()
         self.assertNotEqual(record["block"], self.old.block)
         self.assertEqual(self.blocks(), {record["block"]})
+        self.assertEqual(record["window"], self.old.window, "the new HQ took the old block's place, in its window")
+        self.assertEqual(list(fake._load()["spaces"][self.old.space]["windows"]), [self.old.window],
+                         "the window it was started in closed with the old block")
         self.assertFalse(agents._armed(self.name).exists(), "no arm left for a relay to take later")
         self.assertIn(str(store.path("run", f"{self.name}.relay.sh")), self.new_window.call_args.args[3],
                       "the new window runs a relay, so the next rotation can stay in it")
@@ -78,6 +82,16 @@ class InlineRotation(Case):
             hq.rotate("threads")
         self.assertFalse(self.armed_at_exit, "nothing armed for a relay that isn't there")
         self.fell_back()
+
+    def test_a_fall_back_keeps_the_humans_own_blocks_beside_hq(self):
+        mine = self.backend.split(self.old, str(self.tmp), ["sh"], "shell")
+        with self.exits(), mock.patch.object(agents, "_relay_alive", return_value=False):
+            hq.rotate("threads")
+        record = hq.load()
+        blocks = fake._load()["spaces"][self.old.space]["blocks"]
+        self.assertEqual(set(blocks), {record["block"], mine.block})
+        self.assertEqual({b["window"] for b in blocks.values()}, {self.old.window}, "HQ and the human's shell share the old window")
+        self.assertEqual(fake._load()["swapped"], [[record["block"], self.old.block]])
 
     def test_a_gone_block_falls_back_to_a_new_window(self):
         self.backend.close_block(self.old)

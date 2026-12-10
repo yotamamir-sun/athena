@@ -103,6 +103,7 @@ HQ gets each pull request rebased, green and its threads answered, then tells yo
 
 <img src="assets/icons/rotate.svg" alt="" width="22" align="texttop"> **HQ rotation with a handoff**\
 When HQ's conversation grows long, it writes a handoff and starts fresh from it. The workers keep running through it.
+Every past conversation is kept: `athena hq browse` and the dashboard's HQ history page read and search them.
 
 <img src="assets/icons/doctor.svg" alt="" width="22" align="texttop"> **Doctor repairs itself**\
 `athena doctor` checks every part athena needs. In the background it runs on its own and restarts whatever stopped.

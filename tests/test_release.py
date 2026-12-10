@@ -41,7 +41,8 @@ class HqRecord(Case):
     def test_the_old_block_closes_once_the_new_one_is_on_record(self):
         out = hq.open_hq(focus=False, routine=False)
         self.assertEqual(out["outcome"], "resumed")
-        self.assertEqual(self.blocks(), {hq.load()["block"]}, "the old block is gone, the new one stays")
+        history = store.read_dict(store.path("run", "hq-browse.json")).get("block")
+        self.assertEqual(self.blocks() - {history}, {hq.load()["block"]}, "the old block is gone, the new one stays")
 
 
 class _Checkout(Case):

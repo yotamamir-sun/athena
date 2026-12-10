@@ -244,7 +244,7 @@ class HqLabels(Case):
         record = hq.load()
         backend = caps.CTX.backend
         self.assertEqual([s["label"] for s in backend.spaces()], ["athena"])
-        self.assertEqual([w["label"] for w in backend.windows(record["space"])], ["athena"])
+        self.assertEqual([w["label"] for w in backend.windows(record["space"])], ["athena", "hq history"], "HQ's, then its history's")
         self.assertEqual(backend.block_label(Place(record["space"], record["block"])), "athena")
 
     def test_a_running_hq_is_labelled_athena_when_opened(self):
@@ -266,7 +266,7 @@ class HqLabels(Case):
         record = hq.load()
         self.assertEqual(record["space"], place.space, "the same session")
         self.assertEqual([s["label"] for s in caps.CTX.backend.spaces()], ["athena"])
-        self.assertEqual([w["label"] for w in caps.CTX.backend.windows(record["space"])], ["athena"])
+        self.assertEqual([w["label"] for w in caps.CTX.backend.windows(record["space"])], ["athena", "hq history"])
         self.assertEqual(caps.CTX.backend.block_label(Place(record["space"], record["block"])), "athena")
 
 
