@@ -401,3 +401,5 @@ main.ticketed .snoozed { display: none; }
 .turn.from { opacity: .72; font-size: 13px; }
 .turn.hit { background: var(--wash); }
 .turn:target { outline: 2px solid var(--thread); outline-offset: 4px; }
+.turn.tool { padding: 2px 0 2px 14px; border-bottom: 0; font-size: 12.5px; color: var(--muted); }
+.turn.tool code { font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace; }

@@ -2,8 +2,10 @@
 
 A rotation ends HQ's conversation. Claude Code keeps its transcript only for `cleanupPeriodDays` (30 unless set), and
 scrollback goes with the window. So each conversation is copied into `hq-history/<session>.json` as its turns: what the
-human said, what HQ answered, and the messages other sessions sent it (the watch, workers, doctor). Tool calls, tool results,
-thinking and subagents' reports are left out. `index.json` beside them is the listing, rebuilt from the copies when lost.
+human said, what HQ answered, each tool call as a line, the messages other sessions sent it (the watch, workers, doctor),
+and the images the human pasted (`images/<session>/`). Tool results, thinking and subagents' reports are left out.
+`index.json` beside them is the listing, rebuilt from the copies when lost. `render.py` draws a conversation for a terminal
+and `terminal.py` is `athena hq browse`.
 
 A copy is written when `athena hq rotate` ends a conversation, with the handoff it left (`handoffs/<session>.md`). Any HQ
 transcript still on disk that has no copy, or has grown since its copy, is copied by `scan`, which the listing, `show` and the
@@ -14,6 +16,7 @@ config's HQ name as its agent name. The conversation HQ runs now is never copied
 History page (`/hq`) reads the same functions. Numbers count back from now: 0 is the running HQ, 1 the one before it.
 """
 import json
+import os
 import re
 import shlex
 import time
@@ -29,9 +32,11 @@ FOLDER = "hq-history"
 HEAD_BYTES = 1 << 16  # a transcript names its agent in its first lines
 FIRST_CHARS = 160
 SNIPPET = 90
-FORMAT = 2  # how `turns` reads a transcript: a copy made by an older reading is made again while its transcript is on disk
+FORMAT = 3  # how `turns` reads a transcript: a copy made by an older reading is made again while its transcript is on disk
+TOOL_CHARS = 80
+QUIET = ("from", "tool")  # turns that are not the conversation itself: shown folded, searched only when asked
 
-_SESSION = re.compile(r"^[0-9A-Za-z-]{6,64}$")
+_IMAGE = re.compile(r"\[Image #(\d+)\]")
 _CROSS = re.compile(r'<cross-session-message\b([^>]*)>\n?(.*?)\n?</cross-session-message>', re.S)
 _FROM = re.compile(r'\bfrom-name="([^"]*)"')
 _BASH_IN = re.compile(r"^<bash-input>(.*)</bash-input>$", re.S)
@@ -126,13 +131,56 @@ def _on_path(entries) -> list:
     return [e for e in entries if not e.get("uuid") or e["uuid"] in path]
 
 
-def turns(path) -> list:
-    """The conversation in a transcript, oldest first: {ts, who: you|hq|from, text}, and `from` for a message's sender. HQ's text
-    blocks in a row make one turn. A message queued while HQ was busy is in the transcript twice (queued, then delivered), so it
-    is kept once."""
+def _tool_line(part) -> str:
+    """A tool call as Claude Code heads it: its name and the one argument that says what it did."""
+    name, given = str(part.get("name") or "tool"), part.get("input") or {}
+    short = name.split("__")[-1] if name.startswith("mcp__") else name
+    for key in ("command", "description", "file_path", "pattern", "skill", "url", "query", "prompt", "path"):
+        value = given.get(key) if isinstance(given, dict) else None
+        if isinstance(value, str) and value.strip():
+            if key in ("file_path", "path"):
+                value = Path(value).name or value
+            value = " ".join(value.split())
+            return f"{short}({value[:TOOL_CHARS]}{'…' if len(value) > TOOL_CHARS else ''})"
+    return short
+
+
+def _save_images(content, text, image_dir) -> dict:
+    """The images pasted with a message, written as <n>.<ext> under `image_dir`, by the `[Image #n]` the message names them by,
+    in order: {n: file name}. A transcript holds them as base64; Claude Code's own copies are in a temporary folder."""
+    import base64
+    parts = [p for p in content if isinstance(p, dict) and p.get("type") == "image"] if isinstance(content, list) else []
+    if not parts or image_dir is None:
+        return {}
+    numbers = [int(n) for n in _IMAGE.findall(text or "")]
+    saved = {}
+    for i, part in enumerate(parts):
+        source = part.get("source") or {}
+        if source.get("type") != "base64" or not source.get("data"):
+            continue
+        n = numbers[i] if i < len(numbers) else (max(numbers + list(saved) or [0]) + 1)
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}.get(source.get("media_type"), "png")
+        target = Path(image_dir) / f"{n}.{ext}"
+        if not target.exists():
+            try:
+                Path(image_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(base64.b64decode(source["data"]))
+            except (OSError, ValueError):
+                continue
+        saved[str(n)] = target.name
+    return saved
+
+
+def turns(path, image_dir=None) -> list:
+    """The conversation in a transcript, oldest first: {ts, who: you|hq|tool|from, text}, `from` for a message's sender and
+    `images` ({n: file name} under `image_dir`) for what the human pasted. HQ's text blocks in a row make one turn; each tool
+    call is a `tool` turn of one line. A message queued while HQ was busy is in the transcript twice (queued, then delivered),
+    so it is kept once."""
     out, seen = [], set()
 
-    def add(ts, who, text, sender=None):
+    def add(ts, who, text, sender=None, images=None):
         key = (who, sender, text)
         if who == "from" and key in seen:
             return
@@ -143,6 +191,8 @@ def turns(path) -> list:
         turn = {"ts": ts, "who": who, "text": text}
         if sender:
             turn["from"] = sender
+        if images:
+            turn["images"] = images
         out.append(turn)
 
     for entry in _on_path(_entries(path)):
@@ -158,17 +208,23 @@ def turns(path) -> list:
         if kind not in ("user", "assistant"):
             continue
         content = (entry.get("message") or {}).get("content")
+        if kind == "assistant":
+            for part in content if isinstance(content, list) else [{"type": "text", "text": content or ""}]:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text" and (part.get("text") or "").strip():
+                    add(_ts(entry), "hq", part["text"].strip())
+                elif part.get("type") == "tool_use":
+                    add(_ts(entry), "tool", _tool_line(part))
+            continue
         for text in _texts(content):
-            if kind == "assistant":
-                if text.strip():
-                    add(_ts(entry), "hq", text.strip())
-            elif _INBOUND in text or "<cross-session-message" in text:
+            if _INBOUND in text or "<cross-session-message" in text:
                 for sender, words in _inbound(text):
                     add(_ts(entry), "from", words, sender)
             elif not entry.get("isMeta"):
                 said = _human(text)
                 if said:
-                    add(_ts(entry), "you", said)
+                    add(_ts(entry), "you", said, images=_save_images(content, said, image_dir))
     return out
 
 
@@ -198,7 +254,19 @@ def _meta(session, said, **extra) -> dict:
     first = " ".join(first.split())
     return {"session": session, "started": said[0]["ts"] if said else 0.0, "ended": said[-1]["ts"] if said else 0.0,
             "first": first[:FIRST_CHARS] + ("…" if len(first) > FIRST_CHARS else ""),
-            "counts": {who: sum(1 for t in said if t["who"] == who) for who in ("you", "hq", "from")}, **extra}
+            "counts": {who: sum(1 for t in said if t["who"] == who) for who in ("you", "hq", "tool", "from")}, **extra}
+
+
+def image_dir(session, root=None) -> Path:
+    """Where a conversation's pasted images are kept: `images/<session>/<n>.<ext>`."""
+    return folder(root) / "images" / session
+
+
+def image_path(session, turn, n, root=None):
+    """The file of `[Image #n]` in a turn of the human's, or None when the transcript held no image by that number."""
+    name = (turn.get("images") or {}).get(str(n))
+    path = image_dir(session, root) / name if name else None
+    return path if path and path.is_file() else None
 
 
 # The archive
@@ -228,7 +296,7 @@ def archive(session, path=None, root=None, ended_by=None, handoff=None) -> dict:
     path = Path(path) if path else agents_transcript(session)
     if not path or not path.is_file():
         raise UserError(f"no transcript for {session}")
-    said = turns(path)
+    said = turns(path, image_dir(session, root))
     known = index(root).get(session) or {}
     stat = path.stat()
     extra = {"source": str(path), "size": stat.st_size, "mtime": stat.st_mtime, "archived": time.time(), "format": FORMAT,
@@ -301,7 +369,7 @@ def conversations(root=None, refresh=True) -> list:
     rows = sorted(index(root).values(), key=lambda m: m.get("started") or 0, reverse=True)
     running = current(root)
     path = agents_transcript(running) if running else None
-    live = [{**_meta(running, turns(path)), "live": True, "source": str(path)}] if path else []
+    live = [{**_meta(running, turns(path, image_dir(running, root))), "live": True, "source": str(path)}] if path else []
     rows = [r for r in rows if r.get("session") != running]
     return [{**row, "n": n} for n, row in enumerate(live + rows, start=0 if live else 1)]
 
@@ -322,7 +390,7 @@ def find(ref, root=None, refresh=True) -> dict:
 def read(meta, root=None) -> list:
     """A conversation's turns: the running one from its transcript, a past one from its copy."""
     if meta.get("live"):
-        return turns(meta["source"])
+        return turns(meta["source"], image_dir(meta["session"], root))
     return store.read_dict(folder(root) / f"{meta['session']}.json").get("turns") or []
 
 
@@ -353,7 +421,7 @@ def search(needle, root=None, messages=False, limit=200) -> list:
     found = []
     for meta in conversations(root):
         for i, turn in enumerate(read(meta, root)):
-            if (messages or turn["who"] != "from") and matches(turn, needle):
+            if (messages or turn["who"] not in QUIET) and matches(turn, needle):
                 found.append((meta, i, turn))
                 if len(found) >= limit:
                     return found
@@ -372,7 +440,7 @@ def lasted(meta) -> str:
 
 
 def who_of(turn) -> str:
-    return {"you": "You", "hq": "HQ"}.get(turn["who"]) or f"From {turn.get('from') or 'another session'}"
+    return {"you": "You", "hq": "HQ", "tool": "Tool"}.get(turn["who"]) or f"From {turn.get('from') or 'another session'}"
 
 
 def as_markdown(meta, said, messages=False) -> str:
@@ -380,7 +448,7 @@ def as_markdown(meta, said, messages=False) -> str:
             "", f"Session `{meta['session']}`" + (", running now" if meta.get("live") else ""), ""]
     body = []
     for turn in said:
-        if turn["who"] == "from" and not messages:
+        if turn["who"] in QUIET and not messages:
             continue
         body += [f"## {who_of(turn)} · {time.strftime('%H:%M', time.localtime(turn['ts'])) if turn['ts'] else '?'}", "",
                  turn["text"], ""]
@@ -422,263 +490,6 @@ def resume(meta, root=None):
     return {"place": place, "fork": fork, "command": "claude " + " ".join(shlex.quote(a) for a in argv)}
 
 
-# Browsing in a terminal: `athena hq browse`, and with --window in a window of its own in HQ's Rex session
-
-BROWSE_LABEL = "hq-history"
-WINDOW_LABEL = "hq history"
-LIST_WIDTH = 44
-REFRESH = 30  # seconds idle before the browser reads the list again
-_LIST_MARKER = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
-KEYS = "↑↓ pick  →/Tab read  ← back  / search  n/N next hit  m messages  R resume  r reload  q quit"
 
 
-def wrap(text, width) -> list:
-    """Lines no wider than `width`, keeping the text's own line breaks and its indent on a wrapped list item."""
-    import textwrap
-    out = []
-    for line in text.splitlines() or [""]:
-        if len(line) <= width:
-            out.append(line)
-            continue
-        marker = _LIST_MARKER.match(line)
-        indent = " " * (len(marker.group(0)) if marker else len(line) - len(line.lstrip(" ")))
-        out += textwrap.wrap(line, width, subsequent_indent=indent[:width // 3], break_long_words=True, break_on_hyphens=False) or [""]
-    return out
-
-
-def layout(said, width, messages=False) -> list:
-    """A conversation as (kind, text) lines for the reading pane: `head` for a turn's who and when, `text` for what was said."""
-    lines = []
-    for turn in said:
-        if turn["who"] == "from" and not messages:
-            continue
-        stamp = time.strftime("%a %d %b %H:%M", time.localtime(turn["ts"])) if turn["ts"] else ""
-        lines.append(("head", f"{who_of(turn)} · {stamp}"))
-        lines += [("text", line) for line in wrap(turn["text"], max(width, 10))]
-        lines.append(("text", ""))
-    return lines or [("text", "(nothing said)")]
-
-
-def hit_lines(lines, needle) -> list:
-    return [i for i, (_, text) in enumerate(lines) if needle and needle.lower() in text.lower()]
-
-
-def list_line(meta, width) -> str:
-    started = time.strftime("%d %b %H:%M", time.localtime(meta.get("started") or 0))
-    mark = "*" if meta.get("live") else " "
-    return f"{meta['n']:>3}{mark}{started}  {meta.get('first') or ''}"[:width]
-
-
-class Browser:
-    """The state of `athena hq browse`, apart from curses: which conversation is picked, the reading pane's scroll, the search."""
-
-    def __init__(self, root=None):
-        self.root, self.messages, self.needle = root, False, ""
-        self.rows, self.shown, self.pick, self.top, self.scroll, self.focus = [], [], 0, 0, 0, "list"
-        self._said, self.status = {}, ""
-        self.reload()
-
-    def reload(self):
-        """The list again, after a rotation or a while idle: the conversation picked stays picked, and where it was read."""
-        picked, scroll = (self.current() or {}).get("session"), self.scroll
-        self.rows = conversations(self.root)
-        self._said.clear()
-        self.filter(self.needle)
-        at = next((i for i, r in enumerate(self.shown) if r["session"] == picked), None)
-        if at is not None:
-            self.pick, self.scroll = at, scroll
-
-    def filter(self, needle):
-        self.needle = needle.strip()
-        if self.needle:
-            hit = {m["session"] for m, _, _ in search(self.needle, self.root, self.messages, limit=100000)}
-            self.shown = [r for r in self.rows if r["session"] in hit]
-            self.status = f"{len(self.shown)} conversations hold {self.needle!r}"
-        else:
-            self.shown, self.status = list(self.rows), f"{len(self.rows)} HQ conversations"
-        self.pick, self.top, self.scroll = 0, 0, 0
-
-    def current(self):
-        return self.shown[self.pick] if self.shown else None
-
-    def said(self, meta):
-        if meta["session"] not in self._said or meta.get("live"):
-            self._said[meta["session"]] = read(meta, self.root)
-        return self._said[meta["session"]]
-
-    def lines(self, width):
-        meta = self.current()
-        return layout(self.said(meta), width, self.messages) if meta else [("text", "No HQ conversations.")]
-
-    def move(self, delta):
-        if self.shown:
-            self.pick = max(0, min(len(self.shown) - 1, self.pick + delta))
-            self.scroll = 0
-
-    def step(self, delta, width):
-        """Up or down: the list picks another conversation (at its first hit while searching); the reading pane scrolls."""
-        if self.focus == "list":
-            self.move(delta)
-            if self.needle:
-                self.first_hit(width)
-        else:
-            self.scroll = max(0, self.scroll + delta)
-
-    def first_hit(self, width):
-        hits = hit_lines(self.lines(width), self.needle)
-        self.scroll = max(0, hits[0] - 2) if hits else 0
-
-    def next_hit(self, width, back=False):
-        hits = hit_lines(self.lines(width), self.needle)
-        ahead = [h for h in hits if (h < self.scroll + 2 if back else h > self.scroll + 2)]
-        if ahead:
-            self.scroll = max(0, (ahead[-1] if back else ahead[0]) - 2)
-
-
-def browse(root=None):
-    import curses
-    curses.wrapper(lambda screen: _browse(screen, Browser(root)))
-
-
-def _ask(screen, prompt) -> str:
-    import curses
-    height, width = screen.getmaxyx()
-    screen.move(height - 1, 0)
-    screen.clrtoeol()
-    screen.addnstr(height - 1, 0, prompt, width - 1, curses.A_BOLD)
-    curses.echo()
-    curses.curs_set(1)
-    try:
-        return screen.getstr(height - 1, len(prompt), max(1, width - len(prompt) - 1)).decode(errors="replace")
-    finally:
-        curses.noecho()
-        curses.curs_set(0)
-
-
-def _browse(screen, b):
-    import curses
-    curses.curs_set(0)
-    curses.use_default_colors()
-    screen.timeout(REFRESH * 1000)
-    try:
-        curses.init_pair(1, curses.COLOR_RED, -1)
-        accent = curses.color_pair(1) | curses.A_BOLD
-    except curses.error:
-        accent = curses.A_BOLD
-    while True:
-        height, width = screen.getmaxyx()
-        left = min(LIST_WIDTH, max(20, width // 3))
-        right = max(10, width - left - 3)
-        body = max(1, height - 2)
-        screen.erase()
-        if b.pick < b.top:
-            b.top = b.pick
-        elif b.pick >= b.top + body:
-            b.top = b.pick - body + 1
-        for row, meta in enumerate(b.shown[b.top:b.top + body]):
-            here = b.top + row == b.pick
-            style = curses.A_REVERSE if here and b.focus == "list" else (curses.A_BOLD if here else curses.A_NORMAL)
-            screen.addnstr(row, 0, list_line(meta, left).ljust(left), left, style)
-        for row in range(body):
-            screen.addch(row, left + 1, curses.ACS_VLINE)
-        lines = b.lines(right)
-        b.scroll = max(0, min(b.scroll, len(lines) - 1))
-        for row, (kind, text) in enumerate(lines[b.scroll:b.scroll + body]):
-            style = accent if kind == "head" else curses.A_NORMAL
-            screen.addnstr(row, left + 3, text, right, style)
-            if b.needle and kind == "text":
-                at = text.lower().find(b.needle.lower())
-                if 0 <= at < right:
-                    screen.addnstr(row, left + 3 + at, text[at:at + len(b.needle)], right - at, curses.A_REVERSE)
-        meta = b.current()
-        where = (f"{meta['n']} · {meta['session'][:8]} · {lasted(meta)} · line {b.scroll + 1}/{len(lines)}" if meta else "")
-        footer = f" {b.status}{' · with messages' if b.messages else ''} · {where}"
-        screen.addnstr(height - 2, 0, footer.ljust(width), width - 1, curses.A_REVERSE)
-        screen.addnstr(height - 1, 0, KEYS, width - 1, curses.A_DIM)
-        screen.refresh()
-        key = screen.getch()
-        page = max(1, body - 2)
-        if key == -1:  # idle for REFRESH: a rotation may have added a conversation, and the running one grows
-            b.reload()
-            continue
-        if key in (ord("q"), 27):
-            return
-        if key in (curses.KEY_RIGHT, 9, 10, 13, ord("l")) and b.focus == "list":
-            b.focus = "read"
-        elif key in (curses.KEY_LEFT, 9, ord("h")) and b.focus == "read":
-            b.focus = "list"
-        elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j"), curses.KEY_PPAGE, ord("b"), curses.KEY_NPAGE, ord(" ")):
-            size = page if key in (curses.KEY_PPAGE, ord("b"), curses.KEY_NPAGE, ord(" ")) else 1
-            b.step(-size if key in (curses.KEY_UP, ord("k"), curses.KEY_PPAGE, ord("b")) else size, right)
-        elif key in (ord("g"), curses.KEY_HOME):
-            b.scroll = 0
-        elif key in (ord("G"), curses.KEY_END):
-            b.scroll = len(lines) - body
-        elif key == ord("/"):
-            b.filter(_ask(screen, "search every HQ conversation (empty clears): "))
-            b.first_hit(right)
-        elif key in (ord("n"), ord("N")) and b.needle:
-            b.next_hit(right, back=key == ord("N"))
-        elif key == ord("m"):
-            b.messages = not b.messages
-            b.filter(b.needle)
-        elif key == ord("r"):
-            b.reload()
-        elif key == ord("R") and meta:
-            try:
-                b.status = f"resumed {meta['n']} in a new window, forked as {resume(meta, b.root)['fork'][:8]}"
-            except UserError as exc:
-                b.status = str(exc)
-
-
-def _athena() -> str:
-    """The `athena` on PATH, the installed launcher: a release's own bin/athena can be pruned by a later update while the window runs."""
-    import shutil
-    return shutil.which("athena") or str(store.ROOT / "bin" / "athena")
-
-
-def open_window(root=None, focus=True):
-    """`athena hq browse` in a window of HQ's Rex session, right after HQ's own in the window order (the sidebar lists it under
-    HQ): brought forward if one is still open, else opened. Without `focus`, as HQ's start and rotation keep it there, nothing
-    is brought forward."""
-    from athena.kernel import caps
-    from athena.kernel.backend import BackendError
-    backend = caps.CTX.backend
-    base = _root(root)
-    record = store.read_dict(base / "hq.json")
-    space = record.get("space")
-    mine = store.read_dict(base / "run" / "hq-browse.json")
-    place, outcome = None, "opened"
-    if mine.get("block") and space and space == mine.get("space"):
-        try:
-            if backend.has_block(agents.place_of(mine)):
-                place, outcome = agents.place_of(mine), "kept"
-        except BackendError:
-            pass
-    if place is None:
-        if not space:
-            raise UserError("no HQ session to open HQ history beside: `athena hq` opens HQ")
-        argv = ["/usr/bin/env", f"ATHENA_STATE_DIR={base}", _athena(), "hq", "browse"]
-        place = backend.new_window(space, record.get("cwd") or str(base), argv, window_label=WINDOW_LABEL, block_label=BROWSE_LABEL,
-                                   focus=focus)
-        store.write_json(base / "run" / "hq-browse.json", {"space": place.space, "window": place.window, "block": place.block})
-    if record.get("window") and place.window and place.window != record["window"]:
-        try:
-            backend.move_window(space, place.window, record["window"])
-        except BackendError:
-            pass  # in the order Rex gave it: still there, only further down
-    if focus and outcome == "kept":
-        backend.focus(space, place.window)
-        outcome = "focused"
-    return {"outcome": outcome, "space": place.space, "window": place.window, "block": place.block}
-
-
-def ensure_window(root=None) -> str:
-    """HQ history's window beside HQ, as HQ's start and rotation keep it, unless config `hq_history_window` is false. What was
-    done, or why not; never raises, since HQ is up either way."""
-    if config.get("hq_history_window") is False:
-        return "off (hq_history_window)"
-    try:
-        return open_window(root, focus=False)["outcome"]
-    except Exception as exc:  # noqa: BLE001
-        return f"not opened: {exc}"
+from athena.caps.hq_history.terminal import Browser, browse, ensure_window, open_window  # noqa: E402,F401  hq's verbs reach them here

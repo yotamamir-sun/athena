@@ -141,9 +141,11 @@ cleanup. Numbers count back from now: 0 is the running HQ, 1 the one before it; 
 - `athena hq history` lists them: when each started, how long it ran, how many times you spoke, and your first words in it.
   `--grep WORDS` searches every one instead, a line per turn that holds them.
 - `athena hq show N` prints one as Markdown, your turns and HQ's. `--grep WORDS` keeps only the turns that hold them.
-- `athena hq browse` reads them in this terminal: the list on the left, the picked conversation on the right. Up and down
-  pick one, right or Tab moves into it to scroll, `/` searches every conversation and opens each at its first hit, `n` and
-  `N` step through the hits, `m` shows the messages, `R` resumes it, `q` quits. It keeps a window of its own, `hq history`,
+- `athena hq browse` reads them in this terminal: the list on the left, the picked conversation on the right, drawn as
+  Claude Code draws one, with links and `[Image #n]` clickable. Up and down pick one, right or Tab moves into it to scroll
+  (the wheel scrolls too), `[` and `]` pick the one before or after from anywhere, `/` searches every conversation and
+  opens each at its first hit, `n` and `N` step through the hits, `m` unfolds tool calls and messages, `h` hides them,
+  `R` resumes it, `q` quits. It keeps a window of its own, `hq history`,
   right after HQ's in HQ's Rex session: HQ's start and every rotation open it again if it was closed, without bringing it
   forward (set config `hq_history_window` to `false` to stop that). `--window` opens it, or brings it forward.
 - `athena hq resume N` opens the full conversation, tools and all, forked into a new window of HQ's session, so the old
